@@ -4,6 +4,7 @@ import {
 	createBashToolDefinition,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { githubEnv } from "../github.ts";
 import { type SandboxConnection, WORKSPACE } from "../sandbox.ts";
 
 /** Host variables forwarded to the Sandbox: only Pi's session metadata (the host env never crosses). */
@@ -29,9 +30,10 @@ export function bashOperations(sandbox: SandboxConnection, ctx: ExtensionContext
 			const timer = timeout ? AbortSignal.timeout(timeout * 1000) : undefined;
 			const signals = [signal, timer].filter((s) => s !== undefined);
 			const combined = signals.length > 0 ? AbortSignal.any(signals) : undefined;
-			const sandboxEnv = Object.fromEntries(
-				FORWARDED_ENV.flatMap((k) => (env[k] === undefined ? [] : [[k, env[k]]])),
-			);
+			const sandboxEnv = {
+				...Object.fromEntries(FORWARDED_ENV.flatMap((k) => (env[k] === undefined ? [] : [[k, env[k]]]))),
+				...githubEnv(ctx.cwd),
+			};
 			try {
 				return await sandbox.run(
 					ctx,

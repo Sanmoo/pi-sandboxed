@@ -3,6 +3,7 @@
 import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
+import { githubCredentialStatus } from "./github.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
 import { openSandbox, type SetupLog } from "./setup.ts";
@@ -84,6 +85,7 @@ export class SandboxConnection {
 		if (!adapter) throw new Error(`unknown Sandbox adapter "${this.adapterName}"`);
 		const log: SetupLog = (line, type = "info") =>
 			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`);
+		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
 		const record = sandboxRecord(ctx.sessionManager.getEntries());
 		if (record?.adapter === this.adapterName && (await reattach(adapter, record.sandboxId, log))) {
 			return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
