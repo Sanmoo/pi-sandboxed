@@ -2,23 +2,34 @@
 import { spawn } from "node:child_process";
 import { constants, homedir } from "node:os";
 import { join } from "node:path";
+import { createDockerAdapter } from "./adapters/docker.ts";
 import { readConfig } from "./config.ts";
+import { prune } from "./lifecycle.ts";
 
 export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
 
 /** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
-const subcommands: Record<string, (args: string[]) => Promise<number>> = {};
+const subcommands: Record<string, (args: string[]) => Promise<number>> = {
+	// Adapters reachable from this machine; an unavailable one is skipped. docker-dind/daytona join with #17/#18.
+	prune: async () => {
+		const failures = await prune({ docker: createDockerAdapter() }, (line) => console.log(line));
+		return failures ? 1 : 0;
+	},
+};
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
-const valueFlags = ["--adapter"];
+const valueFlags = ["--adapter", "--depth"];
+/** pi-sbx's own flags without a value (set to "1" in `flags`). */
+const booleanFlags = ["--rebuild"];
 
-/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`) from the arguments passed to `pi` unchanged. */
+/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`, `--rebuild`) from the arguments passed to `pi` unchanged. */
 function parseArgs(args: string[]): { flags: Record<string, string>; rest: string[] } {
 	const flags: Record<string, string> = {};
 	const rest: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const [name, inline] = args[i].split(/=(.*)/s);
-		if (!valueFlags.includes(name)) rest.push(args[i]);
+		if (booleanFlags.includes(args[i])) flags[args[i]] = "1";
+		else if (!valueFlags.includes(name)) rest.push(args[i]);
 		else if (inline !== undefined) flags[name] = inline;
 		else if (i + 1 < args.length) flags[name] = args[++i];
 		else throw new Error(`${name} needs a value`);
@@ -35,12 +46,18 @@ export async function main(args: string[]): Promise<number> {
 	if (!ADAPTER_NAMES.includes(adapter)) {
 		throw new Error(`Unknown adapter "${adapter}"; expected one of: ${ADAPTER_NAMES.join(", ")}`);
 	}
+	const depth = flags["--depth"];
+	if (depth !== undefined && !/^[1-9]\d*$/.test(depth)) throw new Error(`--depth needs a positive integer, got "${depth}"`);
 	// Pi expands a leading ~ in both variables.
 	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
 	const env = {
 		...process.env,
 		PI_SBX: "1",
 		PI_SBX_ADAPTER: adapter,
+		// The extension, not the launcher, builds the image.
+		PI_SBX_REBUILD: flags["--rebuild"],
+		// Copied history depth (#9); the extension reads it when it creates a Sandbox.
+		...(depth && { PI_SBX_DEPTH: depth }),
 		// Sandbox sessions live apart from ordinary ones, so plain `pi -c` never reopens one.
 		PI_CODING_AGENT_SESSION_DIR: join(agentDir, "sbx-sessions"),
 	};

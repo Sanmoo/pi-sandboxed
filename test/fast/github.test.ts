@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { githubRepo, parseGithubRemote } from "../../src/github.ts";
 import { createExtension } from "../../src/index.ts";
-import { githubCheckout, TOKEN } from "../helpers/github.ts";
+import { githubConfigDir, initCheckout, TOKEN } from "../helpers/github.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 import { tempDir } from "../helpers/temp.ts";
@@ -23,16 +23,18 @@ test("owner/repo is read from GitHub origin URLs in every usual form", () => {
 	for (const url of ["https://gitlab.com/acme/widget.git", "https://github.com/acme/..", "/srv/git/widget.git"]) {
 		assert.equal(parseGithubRemote(url), undefined, url);
 	}
-	assert.deepEqual(githubRepo(githubCheckout(undefined, "git@github.com:acme/widget.git").cwd), widget);
+	const checkout = tempDir("checkout");
+	initCheckout(checkout, "git@github.com:acme/widget.git");
+	assert.deepEqual(githubRepo(checkout), widget);
 	assert.equal(githubRepo(tempDir("no-git")), undefined);
 });
 
 async function withSession(token: string | undefined, body: (h: Seam1, adapter: ReturnType<typeof createTempDirAdapter>) => Promise<void>) {
 	const adapter = createTempDirAdapter();
-	const { cwd, configDir } = githubCheckout(token);
+	const configDir = githubConfigDir(token);
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
-		cwd,
+		prepare: (cwd) => initCheckout(cwd),
 		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: configDir },
 	});
 	try {
@@ -68,4 +70,28 @@ test("without a token the Sandbox opens with no credential and a log line pointi
 		const result = await h.callTool("bash", { command: 'echo "[${GH_TOKEN-unset}] [${GIT_CONFIG_COUNT-unset}]"' });
 		assert.equal(result.text.trim(), "[unset] [unset]");
 	});
+});
+
+test("a resumed session that reattaches its Sandbox logs the credential state and still injects the token", async () => {
+	const adapter = createTempDirAdapter();
+	const open = (sessionFile?: string) =>
+		startSeam1({
+			extensions: [createExtension({ double: adapter })],
+			prepare: (cwd) => initCheckout(cwd),
+			persist: true,
+			sessionFile,
+			env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: githubConfigDir(TOKEN) },
+		});
+	const first = await open();
+	await first.callTool("bash", { command: "true" }); // Pi writes the session file once it has a message
+	await first.dispose();
+	const h = await open(first.sessionFile);
+	try {
+		const log = h.ui.notifications.map((n) => n.message);
+		assert.ok(log.some((line) => /sandbox: reattached sbx-1/.test(line)), log.join("\n"));
+		assert.ok(log.some((line) => /github: token for acme\/widget/.test(line)), log.join("\n"));
+		assert.equal((await h.callTool("bash", { command: 'echo "$GH_TOKEN"' })).text.trim(), TOKEN);
+	} finally {
+		await h.dispose();
+	}
 });

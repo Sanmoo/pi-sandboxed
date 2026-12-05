@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createExtension } from "../../src/index.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
-import { githubCheckout, TOKEN } from "../helpers/github.ts";
+import { githubConfigDir, initCheckout, TOKEN } from "../helpers/github.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
 
 const docker = createTestDockerAdapter();
 after(() => docker.cleanup());
 
 test("docker: git authenticates with the injected token through the credential helper; no Sandbox file holds it", async () => {
-	const { cwd, configDir } = githubCheckout(TOKEN);
+	const configDir = githubConfigDir(TOKEN);
 	const h = await startSeam1({
 		extensions: [createExtension({ docker: docker.adapter })],
-		cwd,
+		prepare: (cwd) => initCheckout(cwd),
 		env: { PI_SBX: "1", PI_SBX_ADAPTER: "docker", PI_SBX_CONFIG_DIR: configDir },
 	});
 	try {
