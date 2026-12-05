@@ -1,6 +1,6 @@
 // Seam 1 harness: a real Pi session built with the SDK, offline, driven by pi-ai's faux provider (ADR-0001).
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	type FauxResponseStep,
 	fauxAssistantMessage,
@@ -39,11 +39,19 @@ export interface Seam1Options {
 	env?: Record<string, string | undefined>;
 	/** Give the session a UI double (default true). */
 	ui?: boolean;
+	/** Persist the session to a file (`sessionFile` in the result), as `pi` does. */
+	persist?: boolean;
+	/** Reopen this session file, like `pi --session <file>`. */
+	sessionFile?: string;
+	/** Files written into the session's cwd before it starts, by relative path. */
+	files?: Record<string, string>;
+	/** Fills the (empty) cwd before the session starts, e.g. with a git repository. */
+	prepare?: (cwd: string) => void;
 }
 
 export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
 
-export async function startSeam1({ extensions, installed, env = {}, ui = true }: Seam1Options) {
+export async function startSeam1({ extensions, installed, env = {}, ui = true, persist, sessionFile, prepare, files = {} }: Seam1Options) {
 	const networkAttempts: string[] = [];
 	const realFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: unknown) => {
@@ -55,6 +63,11 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "work");
 	mkdirSync(cwd, { recursive: true });
+	for (const [path, content] of Object.entries(files)) {
+		mkdirSync(dirname(join(cwd, path)), { recursive: true });
+		writeFileSync(join(cwd, path), content);
+	}
+	prepare?.(cwd);
 	const savedCwd = process.cwd();
 	if (installed) {
 		mkdirSync(agentDir, { recursive: true });
@@ -62,7 +75,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 		process.chdir(cwd); // pi-subagents gives children process.cwd()
 	}
 	const savedEnv = new Map<string, string | undefined>();
-	for (const [k, v] of Object.entries({ PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env })) {
+	for (const [k, v] of Object.entries({ PI_CODING_AGENT_DIR: agentDir, PI_SBX_CONFIG_DIR: join(root, "config"), PI_OFFLINE: "1", ...env })) {
 		savedEnv.set(k, process.env[k]);
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
@@ -92,7 +105,11 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 		thinkingLevel: "off",
 		modelRuntime,
 		resourceLoader,
-		sessionManager: installed ? SessionManager.create(cwd, join(root, "sessions")) : SessionManager.inMemory(cwd),
+		sessionManager: sessionFile
+			? SessionManager.open(sessionFile, undefined, cwd)
+			: installed || persist
+				? SessionManager.create(cwd, join(root, "sessions"))
+				: SessionManager.inMemory(cwd),
 		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
 	});
 
@@ -103,6 +120,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 		session,
 		faux,
 		cwd,
+		sessionFile: session.sessionManager.getSessionFile(),
 		ui: uiDouble,
 		networkAttempts,
 		/** Scripts one model tool call, prompts, and returns the tool result the model received. */

@@ -1,9 +1,11 @@
 // The session's link to its Sandbox. Every tool operation goes through `run`, which fails closed:
 // without a reachable Sandbox it throws, and nothing ever falls back to the host.
-import { isAbsolute } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { dirname, isAbsolute } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
-import { openSandbox } from "./setup.ts";
+import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
+import { checkoutSource } from "./checkout.ts";
+import { openSandbox, type SetupLog } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
 export const WORKSPACE = "/workspace";
@@ -21,6 +23,8 @@ export class SandboxUnreachableError extends Error {
 interface SandboxHandle {
 	adapter: SandboxAdapter;
 	id: string;
+	/** Optional CLIs the Contract check found in the Sandbox (#13's context block reads them). */
+	optionalClis: string[];
 }
 
 /**
@@ -41,19 +45,32 @@ function parentSessionId(ctx: ExtensionContext): string | undefined {
 export class SandboxConnection {
 	readonly adapterName: string;
 	private readonly adapters: Record<string, SandboxAdapter>;
+	private readonly appendEntry?: ExtensionAPI["appendEntry"];
 	private sandbox?: SandboxHandle;
+	/** Only the root session owns (and stops) its Sandbox; children only borrow it. */
+	private owned = false;
 	private failure: unknown = new Error("the Sandbox has not been started");
+	/** Told to the agent once, before its next run. */
+	private notice?: string;
 
-	constructor(adapterName: string, adapters: Record<string, SandboxAdapter>) {
+	/** `appendEntry` records the root's Sandbox in its session, so a resume reattaches it. */
+	constructor(adapterName: string, adapters: Record<string, SandboxAdapter>, appendEntry?: ExtensionAPI["appendEntry"]) {
 		this.adapterName = adapterName;
 		this.adapters = adapters;
+		this.appendEntry = appendEntry;
+	}
+
+	/** Optional CLIs found in the session's Sandbox; undefined while it is not reachable. */
+	get optionalClis(): string[] | undefined {
+		return this.sandbox?.optionalClis;
 	}
 
 	async start(ctx: ExtensionContext): Promise<void> {
 		this.setStatus(ctx, "starting");
 		try {
 			const parentId = parentSessionId(ctx);
-			this.sandbox = parentId === undefined ? await this.create(ctx) : this.parentSandbox(parentId);
+			this.owned = parentId === undefined;
+			this.sandbox = parentId === undefined ? await this.open(ctx) : this.parentSandbox(ctx, parentId);
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
 		} catch (error) {
@@ -61,21 +78,53 @@ export class SandboxConnection {
 		}
 	}
 
-	private async create(ctx: ExtensionContext): Promise<SandboxHandle> {
+	/** Reattaches the Sandbox recorded in the session, or creates (and records) a new one. */
+	private async open(ctx: ExtensionContext): Promise<SandboxHandle> {
 		const adapter = this.adapters[this.adapterName];
 		if (!adapter) throw new Error(`unknown Sandbox adapter "${this.adapterName}"`);
-		const id = await openSandbox(adapter, (line, type = "info") =>
-			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`),
-		);
-		return { adapter, id };
+		const log: SetupLog = (line, type = "info") =>
+			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`);
+		const record = sandboxRecord(ctx.sessionManager.getEntries());
+		if (record?.adapter === this.adapterName && (await reattach(adapter, record.sandboxId, log))) {
+			return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
+		}
+		const { id, optionalClis } = await openSandbox(adapter, log, ctx.cwd, checkoutSource(ctx.cwd));
+		if (record) this.notice = lostStateNotice(record);
+		this.appendEntry?.(RECORD_TYPE, { adapter: this.adapterName, sandboxId: id, optionalClis } satisfies SandboxRecord);
+		return { adapter, id, optionalClis };
 	}
 
-	/** A child never creates a Sandbox: it uses the root's or none. */
-	private parentSandbox(parentId: string): SandboxHandle {
+	/** A child never creates a Sandbox: it uses the root's (from this process, else from its session file) or none. */
+	private parentSandbox(ctx: ExtensionContext, parentId: string): SandboxHandle {
 		const sandbox = sessions.get(parentId);
-		// shortcut: no fallback to the Sandbox record in the parent's session file (ADR-0002) until #11 writes it.
-		if (!sandbox) throw new Error(`parent session ${parentId} has no Sandbox in this process`);
-		return sandbox;
+		if (sandbox) return sandbox;
+		// Children are stored at `<parent file without .jsonl>/tasks/<child>.jsonl` (ADR-0002).
+		const childFile = ctx.sessionManager.getSessionFile();
+		const record = childFile && sandboxRecordInFile(`${dirname(dirname(childFile))}.jsonl`, parentId);
+		const adapter = record ? this.adapters[record.adapter] : undefined;
+		if (!record || !adapter) throw new Error(`parent session ${parentId} has no Sandbox in this process or its session file`);
+		return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
+	}
+
+	/** The notice for the agent's next run, given once. */
+	takeNotice(): string | undefined {
+		const notice = this.notice;
+		this.notice = undefined;
+		return notice;
+	}
+
+	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
+	async stop(ctx: ExtensionContext): Promise<void> {
+		sessions.delete(ctx.sessionManager.getSessionId());
+		const sandbox = this.sandbox;
+		this.sandbox = undefined;
+		this.failure = new Error("the session has shut down");
+		if (!this.owned || !sandbox) return;
+		try {
+			await sandbox.adapter.stop(sandbox.id);
+		} catch (error) {
+			process.stderr.write(`pi-sbx: could not stop Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : error}\n`);
+		}
 	}
 
 	/** Runs `operation` against the Sandbox; any failure other than an abort means the Sandbox is unreachable. */

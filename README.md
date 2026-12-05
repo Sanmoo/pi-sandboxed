@@ -7,10 +7,14 @@ Status: early. The extension is inert unless `PI_SBX=1`; with it, `bash` runs th
 ## Usage
 
 ```sh
-pi-sbx [--adapter docker|docker-dind|daytona] [pi arguments...]
+pi-sbx [--adapter docker|docker-dind|daytona] [--rebuild] [pi arguments...]
 ```
 
 `pi-sbx` starts `pi` with `PI_SBX=1`, the chosen adapter in `PI_SBX_ADAPTER`, and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, a prompt) goes to `pi` unchanged. Without `--adapter`, the adapter is `adapter` from `~/.config/pi-sbx/config.json` (`$XDG_CONFIG_HOME/pi-sbx`, or `$PI_SBX_CONFIG_DIR`), else `docker`.
+
+### Sandbox environment
+
+The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfile`; your default environment, `<config dir>/environment/Dockerfile` (with a notice); the minimal built-in one (`environment/`). Only that directory is the build context, and the Dockerfile is built as-is. The image is reused until a file in the directory changes; `--rebuild` builds it again, pulling the base image. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
 
 ## File transfer
 
