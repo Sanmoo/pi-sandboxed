@@ -1,7 +1,8 @@
 // Seam 1: the Sandbox's new commits come back to the user's repository after every turn (#10).
 import assert from "node:assert/strict";
-import { copyFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { copyFileSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { createExtension } from "../../src/index.ts";
 import { git, makeRepo } from "../helpers/git-repo.ts";
@@ -93,5 +94,60 @@ test("a turn that pushes fetches the local origin; other turns do not", async ()
 		assert.equal(git(h.cwd, "rev-parse", "refs/remotes/origin/pushed"), pushed);
 	} finally {
 		await h.dispose();
+	}
+});
+
+/** A session over a repo whose adapter is tampered with by `tamper`; one committing turn, then its warnings and refs. */
+async function syncThrough(tamper: (adapter: ReturnType<typeof createTempDirAdapter>) => void) {
+	const adapter = createTempDirAdapter();
+	tamper(adapter);
+	const h = await startSeam1({
+		extensions: [createExtension({ double: adapter })],
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double" },
+		prepare: makeRepo,
+	});
+	try {
+		await h.callTool("bash", { command: commit("four") });
+		const warnings = h.ui.notifications.filter((n) => n.type === "warning").map((n) => n.message);
+		return { warnings, refs: git(h.cwd, "for-each-ref", "refs/sbx") };
+	} finally {
+		await h.dispose();
+	}
+}
+
+/** A tar holding the files of a new directory filled by `fill`. */
+function tarOf(fill: (dir: string) => void) {
+	const dir = tempDir("tar");
+	fill(dir);
+	return spawn("tar", ["-c", "-C", dir, "-f", "-", ...readdirSync(dir)], { stdio: ["ignore", "pipe", "inherit"] }).stdout;
+}
+
+test("a bundle archive holding anything but the bundle itself is rejected", async () => {
+	for (const extra of ["file", "symlink"] as const) {
+		const { warnings, refs } = await syncThrough((adapter) => {
+			adapter.receive = async (id, source) => {
+				const bundle = adapter.hostPath(id, source);
+				return tarOf((dir) => {
+					if (extra === "file") {
+						copyFileSync(bundle, join(dir, basename(source)));
+						writeFileSync(join(dir, "evil"), "x");
+					} else symlinkSync(bundle, join(dir, basename(source)));
+				});
+			};
+		});
+		assert.equal(refs, "", extra);
+		assert.match(warnings.join("\n"), /sync: failed.*unexpected/i, extra);
+	}
+});
+
+test("a malformed branch line from the Sandbox is rejected, not applied", async () => {
+	for (const line of ["branch nothex feat", "branch 0123456789abcdef0123456789abcdef01234567", "branch 0123456789abcdef0123456789abcdef01234567 a..b"]) {
+		const { warnings, refs } = await syncThrough((adapter) => {
+			const exec = adapter.exec;
+			adapter.exec = (id, command, options) =>
+				command.includes("refname:strip=2") ? (options.onData?.(Buffer.from(`${line}\n`)), Promise.resolve({ exitCode: 0 })) : exec(id, command, options);
+		});
+		assert.equal(refs, "", line);
+		assert.match(warnings.join("\n"), /sync: failed.*malformed/i, line);
 	}
 });

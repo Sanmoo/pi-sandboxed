@@ -1,5 +1,5 @@
-// The Sandbox adapter interface (spec #1, "Contrato do Sandbox adapter").
-// Every backend (docker, docker-dind, daytona, the test double) implements exactly this.
+// The Sandbox adapter interface (spec #1, section "Contrato do Sandbox adapter").
+// Every Sandbox adapter (docker, docker-dind, daytona, the test double) implements exactly this.
 import type { Readable } from "node:stream";
 
 /** Directory a Sandbox image is built from: `.pi-sbx/`, the user's default, or the built-in one. */

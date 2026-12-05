@@ -6,13 +6,13 @@ import { once } from "node:events";
 import { constants, createWriteStream } from "node:fs";
 import { access, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
-import { fromRoot, remote } from "./tools/remote.ts";
+import { parentSessionId, type SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { quotedFromRoot, remote } from "./tools/remote.ts";
 
 const execFileP = promisify(execFile);
 const APPROVE = "Approve";
@@ -27,12 +27,6 @@ const rootUis = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxe
 /** Pending dialogs per UI, so parallel subagents ask one at a time. */
 const dialogQueues = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:dialog-queue")] ??=
 	new WeakMap()) as WeakMap<object, Promise<unknown>>;
-
-/** Same rule as sandbox.ts: `/fork` and `/new` store a file path in `parentSession`, a subagent its parent's id. */
-function parentSessionId(ctx: ExtensionContext): string | undefined {
-	const parent = ctx.sessionManager.getHeader()?.parentSession;
-	return parent && !isAbsolute(parent) ? parent : undefined;
-}
 
 function approvalUi(ctx: ExtensionContext): ExtensionUIContext | undefined {
 	const parent = parentSessionId(ctx);
@@ -78,7 +72,7 @@ async function upload(sandbox: SandboxConnection, ctx: ExtensionContext, source:
 
 /** Fails unless `source` exists in the Sandbox. */
 async function requireInSandbox(sandbox: SandboxConnection, ctx: ExtensionContext, source: string, signal?: AbortSignal) {
-	const { exitCode } = await remote(sandbox, ctx, signal).run(`test -e ${fromRoot(source)} || test -L ${fromRoot(source)}`);
+	const { exitCode } = await remote(sandbox, ctx, signal).run(`test -e ${quotedFromRoot(source)} || test -L ${quotedFromRoot(source)}`);
 	if (exitCode !== 0) throw new Error(`${source} does not exist in the Sandbox`);
 }
 

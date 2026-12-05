@@ -2,7 +2,16 @@
 
 A [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) extension that runs a session's tools, subagents included, inside a Sandbox. See `GLOSSARY.md` for the vocabulary and `docs/adr/` for the decisions.
 
-Status: early. The extension is inert unless `PI_SBX=1`; with it, `bash` runs through the Sandbox adapter selected by `PI_SBX_ADAPTER` (default `docker`, not implemented yet, so every command fails closed).
+Status: early, not yet released. The extension is inert unless `PI_SBX=1` (set by `pi-sbx`); with it, the session's file and shell tools run in a Sandbox of the `docker` or `docker-dind` adapter (`daytona` is not implemented yet, so its sessions do not open).
+
+## Install
+
+Install the extension pinned to an exact version, so a new release never changes your sandbox sessions until you choose to, and the `pi-sbx` launcher with the same version:
+
+```sh
+pi install npm:pi-sandboxed@<version>   # an exact version, e.g. 1.2.3, never a range
+npm install -g pi-sandboxed@<version>   # puts pi-sbx on your PATH
+```
 
 ## Usage
 
@@ -14,7 +23,13 @@ pi-sbx [--adapter docker|docker-dind|daytona] [--rebuild] [pi arguments...]
 
 ### Sandbox environment
 
-The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfile`; your default environment, `<config dir>/environment/Dockerfile` (with a notice); the minimal built-in one (`environment/`, or `environment-dockerd/` for adapters that need `dockerd`, so `docker-dind` works on first use). Only that directory is the build context, and the Dockerfile is built as-is. The image is reused until a file in the directory changes; `--rebuild` builds it again, pulling the base image. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
+The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfile`; your default environment, the `<config dir>/environment/` directory (its `Dockerfile`; a notice says it is used); the minimal built-in one (`environment/`, or `environment-dockerd/` for adapters that need `dockerd`, so `docker-dind` works on first use). Only that directory is the build context, and the Dockerfile is built as-is. The image is reused until a file in the directory changes; `--rebuild` builds it again, pulling the base image. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
+
+If setting up a new Sandbox fails (image build, Contract check, checkout copy), the failing step and its cause are shown, the session does not open and `pi-sbx` exits non-zero. A Sandbox that becomes unreachable later (stopped, crashed) leaves the session open, but its tools refuse to run until you reopen it.
+
+### Commits made in the Sandbox
+
+After every turn, new commits in the Sandbox are fetched into your repository as `refs/sbx/<session>/<branch>`, which git resolves as `sbx/<session>/<branch>` (`git log sbx/<session>/<branch>`, `git cherry-pick sbx/<session>/<branch>`). They are never branches, so your checkout and branches are left alone. Credentials in your `origin` URL are not copied into the Sandbox.
 
 ### Adapters
 

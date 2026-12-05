@@ -67,9 +67,8 @@ test("docker: an environment missing Contract tools refuses to open, listing the
 		files,
 		async (h) => {
 			assert.match(log(h), /contract: failed: .*missing: git, dockerd$/m);
-			const result = await h.callTool("bash", { command: "echo hi" });
-			assert.equal(result.isError, true);
-			assert.match(result.text, /Sandbox unreachable/);
+			assert.equal(h.shutdowns(), 1, "the session does not open");
+			await assert.rejects(h.userBash("echo hi"), /Sandbox unreachable/);
 			assert.deepEqual(await docker.adapter.list(), [], "the failed Sandbox is removed");
 		},
 		{ adapter: dind },
@@ -86,7 +85,8 @@ test("docker: a failed build shows the failing step's output, and the next sessi
 		await withProject(files, async (h) => {
 			assert.match(log(h), new RegExp(`image: failed: [^]*broken ${runId}`));
 			assert.match(log(h), /image: building/, `attempt ${attempt} builds`);
-			assert.equal((await h.callTool("bash", { command: "echo hi" })).isError, true);
+			assert.equal(h.shutdowns(), 1, "the session does not open");
+			await assert.rejects(h.userBash("echo hi"), /Sandbox unreachable/);
 		});
 	}
 });

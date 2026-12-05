@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lateTrailingStream } from "../helpers/adapter-contract.ts";
+import { lateTrailingStream } from "../helpers/adapter-conformance.ts";
 import { tempDir } from "../helpers/temp.ts";
 import { createTempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 

@@ -1,8 +1,9 @@
 // The `pi-sbx` command: starts `pi` in sandbox mode, or runs one of pi-sbx's own subcommands.
 import { spawn } from "node:child_process";
-import { constants, homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDockerAdapter } from "./adapters/docker.ts";
+import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { readConfig } from "./config.ts";
 import { prune } from "./lifecycle.ts";
 
@@ -10,9 +11,10 @@ export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
 
 /** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
-	// Adapters reachable from this machine; an unavailable one is skipped. docker-dind/daytona join with #17/#18.
+	// Adapters reachable from this machine; an unavailable one is skipped. daytona joins with #18.
 	prune: async () => {
-		const failures = await prune({ docker: createDockerAdapter() }, (line) => console.log(line));
+		const adapters = { docker: createDockerAdapter(), "docker-dind": createDockerDindAdapter() };
+		const failures = await prune(adapters, (line) => console.log(line));
 		return failures ? 1 : 0;
 	},
 };
@@ -61,7 +63,17 @@ export async function main(args: string[]): Promise<number> {
 		// Sandbox sessions live apart from ordinary ones, so plain `pi -c` never reopens one.
 		PI_CODING_AGENT_SESSION_DIR: join(agentDir, "sbx-sessions"),
 	};
-	return runPi(rest, env);
+	// The extension writes here when the session's Sandbox setup failed (it cannot set Pi's exit code itself).
+	const temp = mkdtempSync(join(tmpdir(), "pi-sbx-"));
+	const failureFile = join(temp, "failure");
+	try {
+		const code = await runPi(rest, { ...env, PI_SBX_FAILURE_FILE: failureFile });
+		if (!existsSync(failureFile)) return code;
+		process.stderr.write(readFileSync(failureFile, "utf8"));
+		return code || 1;
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
 }
 
 function runPi(args: string[], env: NodeJS.ProcessEnv): Promise<number> {

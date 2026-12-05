@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { withoutCredentials } from "../../src/checkout.ts";
 import { createExtension } from "../../src/index.ts";
 import { git, makeRepo } from "../helpers/git-repo.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
@@ -83,4 +84,34 @@ test("a failing post-copy command is a warning and the session still opens", asy
 		const result = await h.callTool("bash", { command: "cat c.txt" });
 		assert.equal(result.text.trim(), "c.txt v1");
 	});
+});
+
+test("credentials in the host's origin URL never enter the Sandbox", async () => {
+	const configDir = tempDir("config");
+	const adapter = createTempDirAdapter();
+	const h = await startSeam1({
+		extensions: [createExtension({ double: adapter })],
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: configDir },
+		prepare: (cwd) => {
+			makeRepo(cwd);
+			git(cwd, "remote", "set-url", "origin", "https://alice:s3cr3t-token@github.com/acme/app.git");
+		},
+	});
+	try {
+		const ws = adapter.hostPath("sbx-1", "workspace");
+		assert.equal(git(ws, "remote", "get-url", "origin"), "https://github.com/acme/app.git");
+		assert.doesNotMatch(readFileSync(join(ws, ".git/config"), "utf8"), /s3cr3t-token|alice/);
+	} finally {
+		await h.dispose();
+	}
+});
+
+test("withoutCredentials drops userinfo from http(s) URLs and passwords elsewhere, keeping other URLs as they are", () => {
+	assert.equal(withoutCredentials("https://ghp_token@github.com/acme/app.git"), "https://github.com/acme/app.git");
+	assert.equal(withoutCredentials("http://u:p@example.com:8080/x.git"), "http://example.com:8080/x.git");
+	assert.equal(withoutCredentials("ssh://git:pw@github.com/acme/app.git"), "ssh://git@github.com/acme/app.git");
+	assert.equal(withoutCredentials("ssh://git@github.com/acme/app.git"), "ssh://git@github.com/acme/app.git");
+	assert.equal(withoutCredentials("git@github.com:acme/app.git"), "git@github.com:acme/app.git");
+	assert.equal(withoutCredentials("/srv/git/app.git"), "/srv/git/app.git");
+	assert.equal(withoutCredentials("https://github.com/acme/app.git"), "https://github.com/acme/app.git");
 });

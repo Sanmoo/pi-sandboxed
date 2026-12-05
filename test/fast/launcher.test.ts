@@ -17,14 +17,14 @@ interface Run {
 }
 
 /** Runs `pi-sbx` with `args` in a fresh home; `config` is written to the pi-sbx config file when given. */
-function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; bin?: string; docker?: string } = {}): Run & { home: string } {
+function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; bin?: string; docker?: string; setupFailure?: string } = {}): Run & { home: string } {
 	const home = tempDir("launcher");
 	const binDir = join(home, "bin");
 	mkdirSync(binDir);
 	const out = join(home, "pi-received.json");
 	writeFileSync(
 		join(binDir, "pi"),
-		`#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\nprocess.exit(${options.piExit ?? 0});\n`,
+		`#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n${options.setupFailure ? `require("node:fs").writeFileSync(process.env.PI_SBX_FAILURE_FILE, ${JSON.stringify(options.setupFailure)});\n` : ""}process.exit(${options.piExit ?? 0});\n`,
 	);
 	chmodSync(join(binDir, "pi"), 0o755);
 	if (options.docker !== undefined) {
@@ -111,6 +111,13 @@ test("pi-sbx exits with pi's exit code", () => {
 	assert.equal(runPiSbx([], { piExit: 3 }).status, 3);
 });
 
+test("a session whose Sandbox setup failed makes pi-sbx show the cause and exit non-zero", () => {
+	const r = runPiSbx([], { setupFailure: "pi-sbx · the session does not open: build broke\n" });
+	assert.equal(r.status, 1);
+	assert.match(r.stderr, /the session does not open: build broke/);
+	assert.equal(runPiSbx([], { setupFailure: "x", piExit: 3 }).status, 3, "pi's own failure code is kept");
+});
+
 test("pi-sbx runs from an installed package, under node_modules", () => {
 	const installed = join(tempDir("installed"), "node_modules/pi-sandboxed");
 	for (const path of ["package.json", "bin", "src"]) cpSync(join(repoRoot, path), join(installed, path), { recursive: true });
@@ -121,19 +128,19 @@ test("pi-sbx runs from an installed package, under node_modules", () => {
 	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "daytona");
 });
 
-test("pi-sbx prune removes only the stopped Sandboxes the extension created, without starting pi", () => {
+test("pi-sbx prune removes only the stopped Sandboxes the extension created, of docker and docker-dind, without starting pi", () => {
 	// Fake docker: `ps` lists the labelled containers; every call is appended to calls.log.
 	const docker = `const fs = require("node:fs"), args = process.argv.slice(2);
 fs.appendFileSync(require("node:path").join(process.env.HOME, "calls.log"), JSON.stringify(args) + "\\n");
-if (args[0] === "ps") process.stdout.write("aaa running\\nbbb exited\\nccc created\\n");`;
+if (args[0] === "ps" && args.includes("label=pi-sandboxed.adapter=docker")) process.stdout.write("aaa running\\nbbb exited\\nccc created\\n");
+if (args[0] === "ps" && args.includes("label=pi-sandboxed.adapter=docker-dind")) process.stdout.write("ddd exited\\n");`;
 	const r = runPiSbx(["prune"], { docker });
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(r.pi, undefined);
 	const calls = readFileSync(join(r.home, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
-	assert.ok(calls[0]!.includes("label=pi-sandboxed.adapter=docker"), `ps filters on the extension's label: ${calls[0]}`);
-	assert.deepEqual(calls.slice(1).map((c) => c.at(-1)), ["bbb", "ccc"]);
-	assert.ok(calls.slice(1).every((c) => c[0] === "rm"));
-	assert.match(r.stdout, /docker: removed bbb\ndocker: removed ccc/);
+	const removed = calls.filter((c) => c[0] === "rm").map((c) => c.at(-1));
+	assert.deepEqual(removed, ["bbb", "ccc", "ddd"]);
+	assert.match(r.stdout, /docker: removed bbb\ndocker: removed ccc\ndocker-dind: removed ddd/);
 });
 
 test("pi-sbx prune skips an adapter that is not available", () => {

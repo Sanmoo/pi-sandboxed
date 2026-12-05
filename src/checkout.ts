@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import type { SandboxAdapter } from "./adapter.ts";
 import { readConfig } from "./config.ts";
 import type { SetupLog } from "./setup.ts";
+import { quote } from "./shell.ts";
 
 export interface CheckoutSource {
 	/** Host directory the session runs in; its git repository is what gets copied. */
@@ -31,13 +32,12 @@ export function checkoutSource(cwd: string): CheckoutSource {
 	return { cwd, depth, carry, postCopy };
 }
 
-/** Where the tar is extracted in the Sandbox; paths are relative to `/` (see `fromRoot` in tools/remote.ts). */
+/** Where the tar is extracted in the Sandbox; paths are relative to `/` (see `quotedFromRoot` in tools/remote.ts). */
 const STAGING = "tmp/pi-sbx-checkout";
 const HISTORY_BUNDLE = ".pi-sbx-history.bundle";
 const HISTORY_SHALLOW = ".pi-sbx-history.git";
 const DELETED = ".pi-sbx-deleted";
 
-const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
 	(await run("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 })).stdout;
@@ -102,7 +102,7 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 			history
 				? `git -c advice.detachedHead=false clone -q ${s}/${history} workspace && git -C workspace remote remove origin`
 				: "git init -q workspace",
-			origin ? `git -C workspace remote add origin ${quote(origin)}` : "",
+			origin ? `git -C workspace remote add origin ${quote(withoutCredentials(origin))}` : "",
 			history && branch ? `git -C workspace update-ref ${quote(`refs/pi-sbx/synced/${branch}`)} HEAD` : "",
 			deleted.length > 0 ? `while IFS= read -r -d '' f; do rm -f -- "workspace/$f"; done < ${s}/${DELETED}` : "",
 			`rm -rf ${s}/${HISTORY_BUNDLE} ${s}/${HISTORY_SHALLOW} ${s}/${DELETED}`,
@@ -127,6 +127,23 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 		if (exitCode === 0) log("pi-sbx · post-copy: ok");
 		else log(`pi-sbx · post-copy: failed (exit ${exitCode}), continuing: ${output}`, "warning");
 	}
+}
+
+/**
+ * `url` without the credentials a host may keep in it (`https://user:token@…`): http(s) loses all userinfo (a
+ * token can be the user name), other URLs only the password (`ssh://git@…` needs its user). Non-URLs are unchanged.
+ */
+export function withoutCredentials(url: string): string {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return url; // scp-like `git@host:path` or a local path: no password possible
+	}
+	if (!parsed.password && !(parsed.username && /^https?:$/.test(parsed.protocol))) return url;
+	parsed.password = "";
+	if (/^https?:$/.test(parsed.protocol)) parsed.username = "";
+	return parsed.href;
 }
 
 /** Runs a command, keeping the last 2000 characters of its output. */

@@ -4,10 +4,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { BUILTIN_ENVIRONMENT, environmentKey } from "../../src/environment.ts";
-import { sandboxAdapterContract } from "../helpers/adapter-contract.ts";
+import { sandboxAdapterConformance } from "../helpers/adapter-conformance.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
 
-sandboxAdapterContract(() => ({
+sandboxAdapterConformance(() => ({
 	...createTestDockerAdapter(),
 	dockerfile: readFileSync(join(BUILTIN_ENVIRONMENT.dir, "Dockerfile"), "utf8"),
 }));

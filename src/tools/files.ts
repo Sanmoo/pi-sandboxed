@@ -14,7 +14,7 @@ import {
 	type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
 import { type SandboxConnection, WORKSPACE } from "../sandbox.ts";
-import { fromRoot, type Remote, remote } from "./remote.ts";
+import { quotedFromRoot, type Remote, remote } from "./remote.ts";
 
 type Definition = { execute: (...args: any[]) => Promise<any> };
 
@@ -39,10 +39,10 @@ function overBuiltin<O, D extends Definition>(
 }
 
 const test = async (r: Remote, flags: string[], path: string) =>
-	(await r.run(flags.map((flag) => `test ${flag} ${fromRoot(path)}`).join(" && "))).exitCode === 0;
+	(await r.run(flags.map((flag) => `test ${flag} ${quotedFromRoot(path)}`).join(" && "))).exitCode === 0;
 
 async function readFile(r: Remote, path: string) {
-	const { exitCode, output } = await r.run(`cat -- ${fromRoot(path)} 2>/dev/null`);
+	const { exitCode, output } = await r.run(`cat -- ${quotedFromRoot(path)} 2>/dev/null`);
 	if (exitCode !== 0) throw Object.assign(new Error(`ENOENT: cannot read '${path}'`), { code: "ENOENT" });
 	return output;
 }
@@ -86,7 +86,7 @@ export function sandboxWriteTool(sandbox: SandboxConnection) {
 		(r): WriteOperations => ({
 			writeFile: (path, content) => r.writeFile(path, content),
 			async mkdir(dir) {
-				const { exitCode, output } = await r.run(`mkdir -p -- ${fromRoot(dir)}`);
+				const { exitCode, output } = await r.run(`mkdir -p -- ${quotedFromRoot(dir)}`);
 				if (exitCode !== 0) throw new Error(`Cannot create ${dir}: ${output.toString().trim()}`);
 			},
 		}),
@@ -115,7 +115,7 @@ export function sandboxLsTool(sandbox: SandboxConnection) {
 				let isDirectory = directories.get(path);
 				if (isDirectory === undefined) {
 					const { output } = await r.run(
-						`f=${fromRoot(path)}; if [ -d "$f" ]; then echo d; elif [ -e "$f" ] || [ -L "$f" ]; then echo f; fi`,
+						`f=${quotedFromRoot(path)}; if [ -d "$f" ]; then echo d; elif [ -e "$f" ] || [ -L "$f" ]; then echo f; fi`,
 					);
 					const type = output.toString().trim();
 					if (!type) throw Object.assign(new Error(`ENOENT: no such file '${path}'`), { code: "ENOENT" });
@@ -125,7 +125,7 @@ export function sandboxLsTool(sandbox: SandboxConnection) {
 			},
 			async readdir(path) {
 				const { exitCode, output } = await r.run(
-					`cd -- ${fromRoot(path)} || exit 1; for f in * .[!.]* ..?*; do` +
+					`cd -- ${quotedFromRoot(path)} || exit 1; for f in * .[!.]* ..?*; do` +
 						` if [ -d "$f" ]; then printf 'd%s\\0' "$f"; elif [ -e "$f" ] || [ -L "$f" ]; then printf 'f%s\\0' "$f"; fi; done`,
 				);
 				if (exitCode !== 0) throw new Error(`cannot read directory ${path}`);

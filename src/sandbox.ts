@@ -1,12 +1,13 @@
 // The session's link to its Sandbox. Every tool operation goes through `run`, which fails closed:
 // without a reachable Sandbox it throws, and nothing ever falls back to the host.
+import { writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
-import { openSandbox, type SetupLog } from "./setup.ts";
+import { openSandbox, setupLog } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
 export const WORKSPACE = "/workspace";
@@ -37,8 +38,8 @@ const sessions = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandbox
 	SandboxHandle
 >;
 
-/** The parent session id of a subagent child; `/fork` and `/new` record a session file path there instead. */
-function parentSessionId(ctx: ExtensionContext): string | undefined {
+/** The parent session id of a subagent child (undefined in a root session); `/fork` and `/new` record a session file path there instead. */
+export function parentSessionId(ctx: ExtensionContext): string | undefined {
 	const parent = ctx.sessionManager.getHeader()?.parentSession;
 	return parent && !isAbsolute(parent) ? parent : undefined;
 }
@@ -50,6 +51,8 @@ export class SandboxConnection {
 	private sandbox?: SandboxHandle;
 	/** Only the root session owns (and stops) its Sandbox; children only borrow it. */
 	private owned = false;
+	/** The root's Sandbox setup failed: the session is shutting down and must not run anything. */
+	setupFailed = false;
 	private failure: unknown = new Error("the Sandbox has not been started");
 	/** Told to the agent once, before its next run. */
 	private notice?: string;
@@ -81,15 +84,28 @@ export class SandboxConnection {
 			this.setStatus(ctx, "running");
 		} catch (error) {
 			this.fail(ctx, error);
+			if (this.owned) this.endSession(ctx, error);
 		}
+	}
+
+	/**
+	 * A root whose new Sandbox could not be set up (build, Contract, copy…) does not open: Pi is asked to shut down
+	 * (a no-op in print mode, where prompts are refused instead) and the launcher, told through
+	 * `PI_SBX_FAILURE_FILE`, shows the cause again after Pi's screen is gone and exits non-zero.
+	 */
+	private endSession(ctx: ExtensionContext, error: unknown) {
+		const message = `pi-sbx · the session does not open: ${error instanceof Error ? error.message : String(error)}`;
+		this.setupFailed = true;
+		setupLog(ctx)(message, "error");
+		if (process.env.PI_SBX_FAILURE_FILE) writeFileSync(process.env.PI_SBX_FAILURE_FILE, `${message}\n`);
+		ctx.shutdown();
 	}
 
 	/** Reattaches the Sandbox recorded in the session, or creates (and records) a new one. */
 	private async open(ctx: ExtensionContext): Promise<SandboxHandle> {
 		const adapter = this.adapters[this.adapterName];
 		if (!adapter) throw new Error(`unknown Sandbox adapter "${this.adapterName}"`);
-		const log: SetupLog = (line, type = "info") =>
-			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`);
+		const log = setupLog(ctx);
 		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
 		const record = sandboxRecord(ctx.sessionManager.getEntries());
 		if (record?.adapter === this.adapterName && (await reattach(adapter, record.sandboxId, log))) {

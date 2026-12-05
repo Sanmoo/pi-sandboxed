@@ -4,15 +4,14 @@ import { Readable } from "node:stream";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "../adapter.ts";
 import { type SandboxConnection, SandboxUnreachableError } from "../sandbox.ts";
+import { quote } from "../shell.ts";
 
-/** Single-quotes `value` for sh. */
-export const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /**
- * A Sandbox path relative to `/`. Commands run with cwd `/` and name paths this way, which keeps them inside
+ * A Sandbox path relative to `/`, shell-quoted. Commands run with cwd `/` and name paths this way, which keeps them inside
  * the Sandbox for adapters that map paths (the test double) and is the same file everywhere else.
  */
-export const fromRoot = (absolutePath: string) => quote(posix.relative("/", absolutePath) || ".");
+export const quotedFromRoot = (absolutePath: string) => quote(posix.relative("/", absolutePath) || ".");
 
 export interface Remote {
 	/** Runs a command with bash in the Sandbox; resolves with its exit code and stdout (plus stderr unless redirected). */
@@ -52,9 +51,9 @@ export function remote(sandbox: SandboxConnection, ctx: ExtensionContext, signal
 			const temp = `.pi-sbx-write-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 			await through((adapter, id) => adapter.send(id, Readable.from([tarFile(temp, Buffer.from(content))]), dir));
 			// `cat >` instead of `mv` so an existing file keeps its inode, mode and owner.
-			const tempPath = fromRoot(posix.join(dir, temp));
+			const tempPath = quotedFromRoot(posix.join(dir, temp));
 			const { exitCode, output } = await run(
-				`cat ${tempPath} > ${fromRoot(absolutePath)}; s=$?; rm -f ${tempPath}; exit $s`,
+				`cat ${tempPath} > ${quotedFromRoot(absolutePath)}; s=$?; rm -f ${tempPath}; exit $s`,
 			);
 			if (exitCode !== 0) throw new Error(`Cannot write ${absolutePath}: ${output.toString().trim()}`);
 		},

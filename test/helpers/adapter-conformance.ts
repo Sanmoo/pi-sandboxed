@@ -1,4 +1,4 @@
-// Seam 2: the Sandbox adapter contract suite. Each real adapter's slow test calls `sandboxAdapterContract`
+// Seam 2: the Sandbox adapter conformance suite. Each real adapter's slow test calls `sandboxAdapterConformance`
 // with a factory; the suite builds its own environments, so every run gets fresh Environment keys.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -12,7 +12,7 @@ import type { SandboxAdapter, SandboxEnvironment } from "../../src/adapter.ts";
 import { environmentKey } from "../../src/environment.ts";
 import { tempDir } from "./temp.ts";
 
-export interface ContractTarget {
+export interface ConformanceTarget {
 	adapter: SandboxAdapter;
 	/** A Dockerfile that is a valid environment for this adapter; the suite appends its own instructions. */
 	dockerfile: string;
@@ -20,15 +20,15 @@ export interface ContractTarget {
 	cleanup(): Promise<void>;
 }
 
-export function sandboxAdapterContract(setup: () => ContractTarget | Promise<ContractTarget>) {
-	let target: ContractTarget;
+export function sandboxAdapterConformance(setup: () => ConformanceTarget | Promise<ConformanceTarget>) {
+	let target: ConformanceTarget;
 	let adapter: SandboxAdapter;
 	let image: string;
 	const created: string[] = [];
 
 	/** An environment unique to this run, whose image ignores the Sandbox's needs: non-root USER, failing ENTRYPOINT/CMD. */
 	const environment = (runId: string): SandboxEnvironment => {
-		const dir = tempDir("contract-env");
+		const dir = tempDir("conformance-env");
 		writeFileSync(join(dir, "run-id"), runId);
 		writeFileSync(
 			join(dir, "Dockerfile"),
@@ -86,7 +86,7 @@ CMD ["false"]
 	});
 
 	test("ensureImage fails with the build's output when the environment does not build", async () => {
-		const dir = tempDir("contract-env");
+		const dir = tempDir("conformance-env");
 		writeFileSync(join(dir, "Dockerfile"), `${target.dockerfile}\nRUN echo "broken step ${randomUUID()}" && exit 3\n`);
 		await assert.rejects(ensure({ dir }), /broken step/);
 	});
@@ -100,12 +100,12 @@ CMD ["false"]
 
 	test("exec streams output, returns the exit code and uses only the given env", async () => {
 		const id = await create(image);
-		process.env.PI_SBX_CONTRACT_HOST_SECRET = "leak";
+		process.env.PI_SBX_CONFORMANCE_HOST_SECRET = "leak";
 		try {
 			assert.deepEqual(await run(id, 'echo "$GREETING"; exit 3', { GREETING: "hi there" }), { exitCode: 3, out: "hi there\n" });
-			assert.deepEqual(await run(id, 'echo "[$PI_SBX_CONTRACT_HOST_SECRET]" >&2'), { exitCode: 0, out: "[]\n" });
+			assert.deepEqual(await run(id, 'echo "[$PI_SBX_CONFORMANCE_HOST_SECRET]" >&2'), { exitCode: 0, out: "[]\n" });
 		} finally {
-			delete process.env.PI_SBX_CONTRACT_HOST_SECRET;
+			delete process.env.PI_SBX_CONFORMANCE_HOST_SECRET;
 		}
 		assert.deepEqual(await run(id, "pwd", {}, "/tmp"), { exitCode: 0, out: "/tmp\n" });
 	});
@@ -121,12 +121,12 @@ CMD ["false"]
 
 	test("send extracts a tar into a directory and receive returns a path under its basename", async () => {
 		const id = await create(image);
-		const hostDir = tempDir("contract");
+		const hostDir = tempDir("conformance");
 		writeFileSync(join(hostDir, "a.txt"), "payload");
 		await adapter.send(id, spawn("tar", ["-c", "-C", hostDir, "-f", "-", "a.txt"]).stdout, "/workspace/in/deep");
 		assert.equal(await cat(id, "in/deep/a.txt"), "payload");
 
-		const outDir = tempDir("contract");
+		const outDir = tempDir("conformance");
 		const untar = spawn("tar", ["-x", "-C", outDir, "-f", "-"], { stdio: ["pipe", "ignore", "inherit"] });
 		(await adapter.receive(id, "/workspace/in")).pipe(untar.stdin);
 		assert.deepEqual(await once(untar, "close"), [0, null]);
@@ -161,7 +161,7 @@ CMD ["false"]
  * exited yet: an extractor that stops at the end-of-archive marker closes its input before the stream ends.
  */
 export function lateTrailingStream() {
-	const dir = tempDir("contract");
+	const dir = tempDir("conformance");
 	writeFileSync(join(dir, "b.txt"), "late");
 	const archive = execFileSync("tar", ["-c", "-C", dir, "-f", "-", "b.txt"]);
 	return Readable.from(

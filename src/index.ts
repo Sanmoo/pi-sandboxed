@@ -34,6 +34,8 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			applyActiveTools(pi, ctx);
 			return sandbox.start(ctx);
 		});
+		// A root whose Sandbox setup failed is shutting down; in print mode (no shutdown) its prompts must not run.
+		pi.on("input", () => (sandbox.setupFailed ? { action: "handled" as const } : undefined));
 		// Tools registered later (e.g. MCP tools after connecting) are active on registration: re-apply every run.
 		pi.on("before_agent_start", (_event, ctx) => applyActiveTools(pi, ctx));
 		pi.on("before_agent_start", () => {

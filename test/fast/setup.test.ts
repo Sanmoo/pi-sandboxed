@@ -41,6 +41,7 @@ test("a failing setup step is reported on that step's line with its cause", asyn
 	const log = await openSession(adapter);
 	const failure = log.find((n) => n.type === "error");
 	assert.match(failure?.message ?? "", /image.*build broke/i);
+	assert.match(log.filter((n) => n.type === "error").at(-1)?.message ?? "", /session does not open/);
 	assert.deepEqual(await adapter.list(), [], "no Sandbox created after a failed image");
 	assert.ok(!log.some((n) => /ready in/.test(n.message)));
 
@@ -111,12 +112,17 @@ test("PI_SBX_REBUILD=1 rebuilds an image that already exists", async () => {
 
 test("a Sandbox missing Contract tools does not open, listing every missing tool at once", async () => {
 	const adapter = Object.assign(createTempDirAdapter(), { contract: ["dockerd"] });
-	const { log, result } = await openWith(adapter, { env: { PATH: binWith(["sh", "bash", "tar"]) } });
-	const failure = log.find((n) => n.type === "error");
-	assert.match(failure?.message ?? "", /contract.*git, find, grep, dockerd/i);
-	assert.equal(result.isError, true);
-	assert.match(result.text, /Sandbox unreachable/);
-	assert.deepEqual(await adapter.list(), [], "the failed Sandbox is removed");
+	const h = await startSeam1({ extensions: [createExtension({ double: adapter })], env: { ...sandboxEnv, PATH: binWith(["sh", "bash", "tar"]) } });
+	try {
+		const [failure, end] = h.ui.notifications.filter((n) => n.type === "error");
+		assert.match(failure?.message ?? "", /contract.*git, find, grep, dockerd/i);
+		assert.match(end?.message ?? "", /session does not open.*git, find, grep, dockerd/i);
+		assert.equal(h.shutdowns(), 1, "the session is ended");
+		await assert.rejects(h.userBash("true"), /Sandbox unreachable/);
+		assert.deepEqual(await adapter.list(), [], "the failed Sandbox is removed");
+	} finally {
+		await h.dispose();
+	}
 });
 
 test("optional CLIs found in the Sandbox are recorded on its session entry", async () => {

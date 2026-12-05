@@ -10,7 +10,8 @@ import {
 	truncateLine,
 } from "@earendil-works/pi-coding-agent";
 import { type SandboxConnection, WORKSPACE } from "../sandbox.ts";
-import { fromRoot, quote, remote } from "./remote.ts";
+import { quote } from "../shell.ts";
+import { quotedFromRoot, remote } from "./remote.ts";
 
 const DEFAULT_LIMIT = 100;
 
@@ -23,7 +24,7 @@ export function sandboxGrepTool(sandbox: SandboxConnection) {
 			const r = remote(sandbox, ctx, signal);
 			const searchPath = posix.resolve(WORKSPACE, searchDir || ".");
 			const { output: kind } = await r.run(
-				`f=${fromRoot(searchPath)}; if [ -d "$f" ]; then echo d; elif [ -e "$f" ]; then echo f; fi`,
+				`f=${quotedFromRoot(searchPath)}; if [ -d "$f" ]; then echo d; elif [ -e "$f" ]; then echo f; fi`,
 			);
 			const isDirectory = kind.toString().trim() === "d";
 			if (!isDirectory && kind.toString().trim() !== "f") throw new Error(`Path not found: ${searchPath}`);

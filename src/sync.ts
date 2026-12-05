@@ -2,13 +2,15 @@
 // `refs/sbx/<session>/<branch>` (which `git log sbx/<session>/<branch>` resolves), never a branch, so the user's
 // checkout and branches are never touched. Only the root session syncs; children share its Sandbox.
 import { execFile } from "node:child_process";
-import { createWriteStream, mkdtempSync, rmSync } from "node:fs";
+import { createWriteStream, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { setupLog } from "./setup.ts";
+import { quote } from "./shell.ts";
 
 const run = promisify(execFile);
 // A credential prompt would hang the turn: `git fetch origin` uses only what needs no terminal.
@@ -38,22 +40,19 @@ if [ \${#new[@]} -gt 0 ]; then git bundle create -q ${BUNDLE} "\${new[@]}" --not
 
 /** Brings the turn's new commits to the host's repository; failures are warnings, never thrown. */
 export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionContext): Promise<void> {
-	const log = (line: string, type: "info" | "warning" = "info") =>
-		ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`);
+	const log = setupLog(ctx);
 	const host = await git(ctx.cwd, "rev-parse", "--show-toplevel").then((out) => out.trim(), () => undefined);
 	if (!host) return;
 	const temp = mkdtempSync(join(tmpdir(), "pi-sbx-sync-"));
 	try {
 		const report = (await exec(sandbox, ctx, REPORT)).split("\n");
-		const moved = report.filter((line) => line.startsWith("branch ")).map((line) => line.split(" ").slice(1) as [string, string]);
+		const moved = await movedBranches(report);
 		const pushed = report.includes("pushed");
 		const prefix = `refs/sbx/${ctx.sessionManager.getSessionId()}/`;
 
 		if (report.includes("bundle")) {
 			const tar = await sandbox.run(ctx, (adapter, id) => adapter.receive(id, `${WORKSPACE}/${BUNDLE}`));
-			await pipeline(tar, createWriteStream(join(temp, "sync.tar")));
-			await run("tar", ["-xf", join(temp, "sync.tar"), "-C", temp]);
-			const bundle = join(temp, basename(BUNDLE));
+			const bundle = await extractBundle(tar, temp);
 			await git(host, "fetch", "-q", "--no-write-fetch-head", bundle, `+refs/heads/*:${prefix}*`);
 		}
 		if (moved.length > 0) {
@@ -76,7 +75,41 @@ export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionCont
 	}
 }
 
-const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+// The Sandbox is untrusted: what comes out of it is checked before the host acts on it.
+
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+/** The report's `branch <sha> <branch>` lines; a malformed one (bad SHA, invalid branch name) fails the sync. */
+async function movedBranches(report: string[]): Promise<[sha: string, branch: string][]> {
+	const moved: [string, string][] = [];
+	for (const line of report.filter((l) => l.startsWith("branch "))) {
+		const [, sha, branch, ...rest] = line.split(" ");
+		const valid =
+			rest.length === 0 &&
+			SHA.test(sha ?? "") &&
+			branch !== undefined &&
+			(await run("git", ["check-ref-format", `refs/heads/${branch}`]).then(() => true, () => false));
+		if (!valid) throw new Error(`malformed branch line from the Sandbox: ${JSON.stringify(line)}`);
+		moved.push([sha!, branch!]);
+	}
+	return moved;
+}
+
+/** Extracts the bundle from the Sandbox's tar into `dir`, refusing an archive with anything but that one file. */
+async function extractBundle(tar: NodeJS.ReadableStream, dir: string): Promise<string> {
+	const archive = join(dir, "sync.tar");
+	await pipeline(tar, createWriteStream(archive));
+	const name = basename(BUNDLE);
+	const entries = (await run("tar", ["-tf", archive])).stdout.split("\n").filter(Boolean);
+	const out = join(dir, "out");
+	mkdirSync(out);
+	if (entries.length === 1 && entries[0] === name) await run("tar", ["-xf", archive, "-C", out, "--no-same-owner", name]);
+	const bundle = join(out, name);
+	if (entries.length !== 1 || entries[0] !== name || !lstatSync(bundle).isFile() || readdirSync(out).length !== 1) {
+		throw new Error(`unexpected bundle archive from the Sandbox: ${JSON.stringify(entries)}`);
+	}
+	return bundle;
+}
 
 /** Runs a script in /workspace; returns its output, throwing on a non-zero exit. */
 async function exec(sandbox: SandboxConnection, ctx: ExtensionContext, script: string): Promise<string> {

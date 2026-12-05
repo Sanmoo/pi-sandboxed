@@ -1,10 +1,17 @@
 // Opening a new Sandbox: environment, image, creation and Contract check, each step on its own log line.
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { type CheckoutSource, copyCheckout } from "./checkout.ts";
 import { checkContract } from "./contract.ts";
 import { environmentKey, findEnvironment } from "./environment.ts";
 
 export type SetupLog = (line: string, type?: "info" | "warning" | "error") => void;
+
+/** pi-sbx's log lines: notifications in the UI, stderr without one (print mode, subagent children). */
+export const setupLog =
+	(ctx: ExtensionContext): SetupLog =>
+	(line, type = "info") =>
+		ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`);
 
 export interface OpenedSandbox {
 	id: string;

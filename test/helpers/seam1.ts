@@ -114,7 +114,9 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 	});
 
 	const uiDouble: UiDouble = { statuses: new Map(), notifications: [], prompts: [], answers: [] };
-	await session.bindExtensions(ui ? { uiContext: createUiContext(uiDouble), mode: "tui" } : {});
+	let shutdowns = 0;
+	const shutdownHandler = () => void shutdowns++;
+	await session.bindExtensions(ui ? { uiContext: createUiContext(uiDouble), mode: "tui", shutdownHandler } : { shutdownHandler });
 
 	return {
 		session,
@@ -123,6 +125,13 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 		sessionFile: session.sessionManager.getSessionFile(),
 		ui: uiDouble,
 		networkAttempts,
+		/** How many times an extension asked Pi to shut down (`ctx.shutdown()`). */
+		shutdowns: () => shutdowns,
+		/** Runs `command` as the user's `!command`; rejects when the extension's operations fail. */
+		async userBash(command: string) {
+			const handled = await session.extensionRunner.emitUserBash({ type: "user_bash", command, excludeFromContext: false, cwd });
+			return session.executeBash(command, undefined, { operations: handled?.operations });
+		},
 		/** Scripts one model tool call, prompts, and returns the tool result the model received. */
 		async callTool(name: string, args: Parameters<typeof fauxToolCall>[1]) {
 			let result: { text: string; isError: boolean } | undefined;

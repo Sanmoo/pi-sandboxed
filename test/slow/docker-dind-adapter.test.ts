@@ -1,4 +1,4 @@
-// The docker-dind adapter: Seam 2 contract suite, its container shape, and `docker run` inside through Seam 1.
+// The docker-dind adapter: Seam 2 conformance suite, its container shape, and `docker run` inside through Seam 1.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -7,11 +7,11 @@ import { after, test } from "node:test";
 import { createDockerDindAdapter } from "../../src/adapters/docker.ts";
 import { BUILTIN_DOCKERD_ENVIRONMENT, BUILTIN_ENVIRONMENT, environmentKey } from "../../src/environment.ts";
 import { createExtension } from "../../src/index.ts";
-import { sandboxAdapterContract } from "../helpers/adapter-contract.ts";
+import { sandboxAdapterConformance } from "../helpers/adapter-conformance.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
 
-sandboxAdapterContract(() => ({
+sandboxAdapterConformance(() => ({
 	...createTestDockerAdapter(createDockerDindAdapter),
 	dockerfile: readFileSync(join(BUILTIN_DOCKERD_ENVIRONMENT.dir, "Dockerfile"), "utf8"),
 }));
@@ -72,7 +72,8 @@ test("docker-dind: an environment without dockerd refuses to open, naming it", a
 	});
 	try {
 		assert.match(h.ui.notifications.map((n) => n.message).join("\n"), /contract: failed: .*missing: dockerd$/m);
-		assert.equal((await h.callTool("bash", { command: "echo hi" })).isError, true);
+		assert.equal(h.shutdowns(), 1, "the session does not open");
+		await assert.rejects(h.userBash("echo hi"), /Sandbox unreachable/);
 		assert.deepEqual(await dind.adapter.list(), [], "the failed Sandbox is removed");
 	} finally {
 		await h.dispose();
