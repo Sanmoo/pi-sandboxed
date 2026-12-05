@@ -21,6 +21,8 @@ export class SandboxUnreachableError extends Error {
 interface SandboxHandle {
 	adapter: SandboxAdapter;
 	id: string;
+	/** Optional CLIs the Contract check found in the Sandbox (#13's context block reads them). */
+	optionalClis: string[];
 }
 
 /**
@@ -49,6 +51,11 @@ export class SandboxConnection {
 		this.adapters = adapters;
 	}
 
+	/** Optional CLIs found in the session's Sandbox; undefined while it is not reachable. */
+	get optionalClis(): string[] | undefined {
+		return this.sandbox?.optionalClis;
+	}
+
 	async start(ctx: ExtensionContext): Promise<void> {
 		this.setStatus(ctx, "starting");
 		try {
@@ -64,10 +71,12 @@ export class SandboxConnection {
 	private async create(ctx: ExtensionContext): Promise<SandboxHandle> {
 		const adapter = this.adapters[this.adapterName];
 		if (!adapter) throw new Error(`unknown Sandbox adapter "${this.adapterName}"`);
-		const id = await openSandbox(adapter, (line, type = "info") =>
-			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`),
+		const opened = await openSandbox(
+			adapter,
+			(line, type = "info") => (ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`)),
+			ctx.cwd,
 		);
-		return { adapter, id };
+		return { adapter, ...opened };
 	}
 
 	/** A child never creates a Sandbox: it uses the root's or none. */
