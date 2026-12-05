@@ -24,7 +24,7 @@ export async function openSandbox(
 	checkout?: CheckoutSource,
 ): Promise<OpenedSandbox> {
 	const started = performance.now();
-	const { environment, source } = findEnvironment(cwd);
+	const { environment, source } = findEnvironment(cwd, adapter.contract);
 	if (source === "user") log(`pi-sbx · environment: no .pi-sbx/Dockerfile here; using your default environment ${environment.dir}`, "warning");
 	else log(`pi-sbx · environment: ${environment.dir} (${source})`);
 	const rebuild = process.env.PI_SBX_REBUILD === "1";

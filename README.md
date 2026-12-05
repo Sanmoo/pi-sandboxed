@@ -14,7 +14,12 @@ pi-sbx [--adapter docker|docker-dind|daytona] [--rebuild] [pi arguments...]
 
 ### Sandbox environment
 
-The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfile`; your default environment, `<config dir>/environment/Dockerfile` (with a notice); the minimal built-in one (`environment/`). Only that directory is the build context, and the Dockerfile is built as-is. The image is reused until a file in the directory changes; `--rebuild` builds it again, pulling the base image. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
+The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfile`; your default environment, `<config dir>/environment/Dockerfile` (with a notice); the minimal built-in one (`environment/`, or `environment-dockerd/` for adapters that need `dockerd`, so `docker-dind` works on first use). Only that directory is the build context, and the Dockerfile is built as-is. The image is reused until a file in the directory changes; `--rebuild` builds it again, pulling the base image. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
+
+### Adapters
+
+- `docker`: an unprivileged container without the host's Docker socket.
+- `docker-dind`: the same, but `--privileged`, with the image's own `dockerd` started after the Sandbox is created (and on every resume), so the agent can build and run containers. The inner daemon's data lives in an anonymous volume removed with the Sandbox. A privileged container is not an isolation boundary against a hostile agent; use it only when the task needs Docker.
 
 ## File transfer
 

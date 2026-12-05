@@ -16,6 +16,19 @@ export const IMAGE_REPOSITORY = "pi-sbx";
 
 /** PID 1 of every Sandbox: sleeps forever and exits at once on `docker stop`. */
 const KEEPALIVE = 'trap "exit 0" TERM INT; while :; do sleep 86400 & wait $!; done';
+const DOCKERD_LOG = "/var/log/pi-sbx-dockerd.log";
+/**
+ * docker-dind's PID 1: also starts the image's dockerd (on create and on every resume) and stops it cleanly. Without
+ * dockerd it only keeps alive, and the Contract check reports the missing tool with the others.
+ */
+const DOCKERD_KEEPALIVE = `d=
+if command -v dockerd >/dev/null 2>&1; then rm -f /var/run/docker.sock; dockerd >${DOCKERD_LOG} 2>&1 & d=$!; fi
+trap 'if [ -n "$d" ]; then kill -TERM $d; wait $d; fi; exit 0' TERM INT
+while :; do sleep 86400 & wait $!; done`;
+/** Waits until dockerd listens on its socket (PID 1 removed any stale one); fails with the end of its log. */
+const DOCKERD_READY = `command -v dockerd >/dev/null 2>&1 || exit 0
+i=0; while [ $i -lt 600 ]; do [ -S /var/run/docker.sock ] && exit 0; sleep 0.1; i=$((i + 1)); done
+echo "dockerd did not start within 60s:" >&2; tail -n 20 ${DOCKERD_LOG} >&2; exit 1`;
 /** Records its pid (a process group leader under `docker exec`) so an abort can kill the whole group. */
 const EXEC_WRAPPER = 'echo $$ > "$1"; bash -c "$2"; code=$?; rm -f "$1"; exit $code';
 const BUILD_TAIL_LINES = 30;
@@ -28,9 +41,16 @@ export interface DockerAdapterOptions {
 	labels?: Record<string, string>;
 	/** Tools the adapter needs in every Sandbox on top of the base Contract (docker-dind: `["dockerd"]`). */
 	contract?: string[];
+	/** Privileged container whose image's dockerd is started after create and resume, with its data in a volume. */
+	dockerd?: boolean;
 }
 
-export function createDockerAdapter({ name = "docker", labels = {}, contract = [] }: DockerAdapterOptions = {}): SandboxAdapter {
+/** The `docker-dind` adapter: `docker` plus `--privileged` and the image's own dockerd, which its Contract requires. */
+export function createDockerDindAdapter(options: DockerAdapterOptions = {}): SandboxAdapter {
+	return createDockerAdapter({ ...options, name: "docker-dind", contract: ["dockerd"], dockerd: true });
+}
+
+export function createDockerAdapter({ name = "docker", labels = {}, contract = [], dockerd = false }: DockerAdapterOptions = {}): SandboxAdapter {
 	const allLabels = { [ADAPTER_LABEL]: name, ...labels };
 	const labelArgs = Object.entries(allLabels).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
 	const labelFilters = Object.entries(allLabels).flatMap(([k, v]) => ["--filter", `label=${k}=${v}`]);
@@ -39,6 +59,9 @@ export function createDockerAdapter({ name = "docker", labels = {}, contract = [
 		if ((await docker(["inspect", "-f", "{{.State.Running}}", id])).trim() !== "true") {
 			throw new Error(`container ${id} is not running`);
 		}
+	};
+	const dockerdReady = async (id: string) => {
+		if (dockerd) await docker(["exec", "-u", "0", id, "sh", "-c", DOCKERD_READY]);
 	};
 
 	return {
@@ -69,12 +92,18 @@ export function createDockerAdapter({ name = "docker", labels = {}, contract = [
 		},
 
 		async create(image) {
-			const id = await docker([
-				"run", "--detach", ...labelArgs,
+			// overlay2 cannot sit on the container's overlay root, so dockerd's data goes to an anonymous volume.
+			const dind = dockerd ? ["--privileged", "--mount", "type=volume,dst=/var/lib/docker"] : [];
+			const id = (await docker([
+				"run", "--detach", ...labelArgs, ...dind,
 				"--user", "0", "--workdir", WORKSPACE, "--entrypoint", "sh",
-				image, "-c", KEEPALIVE,
-			]);
-			return id.trim();
+				image, "-c", dockerd ? DOCKERD_KEEPALIVE : KEEPALIVE,
+			])).trim();
+			await dockerdReady(id).catch(async (error) => {
+				await docker(["rm", "--force", "--volumes", id]).catch(() => {});
+				throw error;
+			});
+			return id;
 		},
 
 		async stop(id) {
@@ -83,10 +112,11 @@ export function createDockerAdapter({ name = "docker", labels = {}, contract = [
 
 		async resume(id) {
 			await docker(["start", id]);
+			await dockerdReady(id);
 		},
 
 		async destroy(id) {
-			await docker(["rm", "--force", id]);
+			await docker(["rm", "--force", "--volumes", id]);
 		},
 
 		async exec(id, command, { cwd, env = {}, signal, onData }) {
