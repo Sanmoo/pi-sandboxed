@@ -12,6 +12,17 @@ pi-sbx [--adapter docker|docker-dind|daytona] [pi arguments...]
 
 `pi-sbx` starts `pi` with `PI_SBX=1`, the chosen adapter in `PI_SBX_ADAPTER`, and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, a prompt) goes to `pi` unchanged. Without `--adapter`, the adapter is `adapter` from `~/.config/pi-sbx/config.json` (`$XDG_CONFIG_HOME/pi-sbx`, or `$PI_SBX_CONFIG_DIR`), else `docker`.
 
+## File transfer
+
+The agent can ask to move files between your computer and the Sandbox, and you approve each request, change its path, or decline:
+
+- `request_upload` copies a host file or directory (relative to your working directory) into a Sandbox directory (default `/workspace`). The dialog shows the agent's reason.
+- `offer_download` copies a Sandbox file or directory into a host directory (default your working directory). An existing host path is replaced only after a second confirmation. Links and special files from the Sandbox are dropped, and setuid and group/world-write bits are cleared.
+
+Without an interactive session (print mode) there is nobody to approve, so both tools refuse. You can move files yourself with `/sbx-upload <host path> [sandbox dir]` and `/sbx-download <sandbox path> [host dir]` (quote paths with spaces).
+
+Subagents' requests are approved in your session. pi-subagents gives a child only the tools its agent type lists, so children of the default types (`general-purpose`, `Explore`, `Plan`) do not have these tools at all. To let a custom agent request transfers, list them in its frontmatter: `tools: read, bash, request_upload, offer_download`.
+
 ## Development
 
 Requires Node ≥ 22.18 (runs TypeScript directly).

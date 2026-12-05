@@ -7,6 +7,7 @@ import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
 import { sandboxGrepTool } from "./tools/grep.ts";
+import { registerTransfer } from "./transfer.ts";
 
 export const DEFAULT_ADAPTER = "docker";
 
@@ -23,6 +24,7 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		pi.registerTool(sandboxLsTool(sandbox));
 		pi.registerTool(sandboxFindTool(sandbox));
 		pi.registerTool(sandboxGrepTool(sandbox));
+		registerTransfer(pi, sandbox);
 		pi.on("session_start", (_event, ctx) => {
 			applyActiveTools(pi, ctx);
 			return sandbox.start(ctx);

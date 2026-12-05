@@ -117,9 +117,10 @@ export function createDockerAdapter({ name = "docker", labels = {} }: DockerAdap
 		},
 
 		async send(id, tar: Readable, destination) {
+			// `cat` drains stdin: tar stops at the end-of-archive marker, possibly before the stream ends.
 			const child = spawn(
 				"docker",
-				["exec", "-i", "-u", "0", id, "sh", "-c", 'mkdir -p "$1" && tar -x -C "$1" -f -', "sh", destination],
+				["exec", "-i", "-u", "0", id, "sh", "-c", 'mkdir -p "$1" && tar -x -C "$1" -f - && cat >/dev/null', "sh", destination],
 				{ stdio: ["pipe", "ignore", "pipe"] },
 			);
 			await Promise.all([pipeline(tar, child.stdin), succeeded(child, "tar -x")]);

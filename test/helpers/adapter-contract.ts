@@ -1,11 +1,12 @@
 // Seam 2: the Sandbox adapter contract suite. Each real adapter's slow test calls `sandboxAdapterContract`
 // with a factory; the suite builds its own environments, so every run gets fresh Environment keys.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
 import type { SandboxAdapter, SandboxEnvironment } from "../../src/adapter.ts";
 import { environmentKey } from "../../src/environment.ts";
@@ -132,6 +133,12 @@ CMD ["false"]
 		assert.equal(readFileSync(join(outDir, "in/deep/a.txt"), "utf8"), "payload");
 	});
 
+	test("send waits for the end of the stream, even when it comes after the end of the archive", async () => {
+		const id = await create(image);
+		await adapter.send(id, lateTrailingStream(), "/workspace/late");
+		assert.equal(await cat(id, "late/b.txt"), "late");
+	});
+
 	test("stop, resume and destroy: files survive a stop, a stopped Sandbox cannot run commands", async () => {
 		const id = await create(image);
 		await run(id, "echo kept > kept");
@@ -147,4 +154,20 @@ CMD ["false"]
 		await adapter.destroy(id);
 		assert.ok(!(await adapter.list()).some((s) => s.id === id));
 	});
+}
+
+/**
+ * A tar archive whose stream ends a while after its last byte, like the output of a `tar -c` process that has not
+ * exited yet: an extractor that stops at the end-of-archive marker closes its input before the stream ends.
+ */
+export function lateTrailingStream() {
+	const dir = tempDir("contract");
+	writeFileSync(join(dir, "b.txt"), "late");
+	const archive = execFileSync("tar", ["-c", "-C", dir, "-f", "-", "b.txt"]);
+	return Readable.from(
+		(async function* () {
+			yield archive;
+			await new Promise((resolve) => setTimeout(resolve, 200));
+		})(),
+	);
 }

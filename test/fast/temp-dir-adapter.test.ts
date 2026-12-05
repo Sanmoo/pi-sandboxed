@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { lateTrailingStream } from "../helpers/adapter-contract.ts";
 import { tempDir } from "../helpers/temp.ts";
 import { createTempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 
@@ -48,4 +49,11 @@ test("temp-dir double: abort rejects exec", async () => {
 		adapter.exec(id, "sleep 5", { cwd: "/workspace", signal: AbortSignal.timeout(50) }),
 		{ name: "AbortError" },
 	);
+});
+
+test("temp-dir double: send waits for the end of the stream, even when it comes after the end of the archive", async () => {
+	const adapter = createTempDirAdapter();
+	const id = await adapter.create("img");
+	await adapter.send(id, lateTrailingStream(), "/workspace/late");
+	assert.equal((await run(adapter, id, "cat late/b.txt")).out, "late");
 });

@@ -85,7 +85,10 @@ export function createTempDirAdapter(name = "double"): TempDirAdapter {
 			requireRunning(id);
 			const dir = hostPath(id, destination);
 			mkdirSync(dir, { recursive: true });
-			const child = spawn("tar", ["-x", "-C", dir, "-f", "-"], { stdio: ["pipe", "ignore", "inherit"] });
+			// Drain stdin: tar stops at the end-of-archive marker, possibly before the stream ends.
+			const child = spawn("sh", ["-c", 'tar -x -C "$1" -f - && cat >/dev/null', "sh", dir], {
+				stdio: ["pipe", "ignore", "inherit"],
+			});
 			await Promise.all([pipeline(tar, child.stdin), waitExit(child, "tar -x")]);
 		},
 		async receive(id, source) {

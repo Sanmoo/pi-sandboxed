@@ -23,6 +23,8 @@ export interface UiDouble {
 	notifications: { message: string; type?: string }[];
 	/** Titles of every select/confirm/input/editor dialog opened. */
 	prompts: string[];
+	/** Scripted answers to select/confirm/input, in order; when empty they answer as if dismissed. */
+	answers: (string | boolean)[];
 }
 
 export interface Seam1Options {
@@ -94,7 +96,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
 	});
 
-	const uiDouble: UiDouble = { statuses: new Map(), notifications: [], prompts: [] };
+	const uiDouble: UiDouble = { statuses: new Map(), notifications: [], prompts: [], answers: [] };
 	await session.bindExtensions(ui ? { uiContext: createUiContext(uiDouble), mode: "tui" } : {});
 
 	return {
@@ -137,9 +139,9 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 // Pi spreads the UI context, so every method must be an own property of a plain object (ADR-0001).
 function createUiContext(ui: UiDouble) {
 	return {
-		select: async (title: string) => void ui.prompts.push(title),
-		confirm: async (title: string) => (ui.prompts.push(title), false),
-		input: async (title: string) => void ui.prompts.push(title),
+		select: async (title: string) => (ui.prompts.push(title), ui.answers.shift()),
+		confirm: async (title: string) => (ui.prompts.push(title), ui.answers.shift() === true),
+		input: async (title: string) => (ui.prompts.push(title), ui.answers.shift()),
 		editor: async (title: string) => void ui.prompts.push(title),
 		notify: (message: string, type?: string) => ui.notifications.push({ message, type }),
 		setStatus: (key: string, text: string | undefined) => ui.statuses.set(key, text),
