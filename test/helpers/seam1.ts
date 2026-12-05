@@ -39,11 +39,13 @@ export interface Seam1Options {
 	ui?: boolean;
 	/** Files written into the session's cwd before it starts, by relative path. */
 	files?: Record<string, string>;
+	/** Fills the (empty) cwd before the session starts, e.g. with a git repository. */
+	prepare?: (cwd: string) => void;
 }
 
 export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
 
-export async function startSeam1({ extensions, installed, env = {}, ui = true, files = {} }: Seam1Options) {
+export async function startSeam1({ extensions, installed, env = {}, ui = true, prepare, files = {} }: Seam1Options) {
 	const networkAttempts: string[] = [];
 	const realFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: unknown) => {
@@ -59,6 +61,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, f
 		mkdirSync(dirname(join(cwd, path)), { recursive: true });
 		writeFileSync(join(cwd, path), content);
 	}
+	prepare?.(cwd);
 	const savedCwd = process.cwd();
 	if (installed) {
 		mkdirSync(agentDir, { recursive: true });

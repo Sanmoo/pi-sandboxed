@@ -3,6 +3,7 @@
 import { isAbsolute } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
+import { checkoutSource } from "./checkout.ts";
 import { openSandbox } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
@@ -75,6 +76,7 @@ export class SandboxConnection {
 			adapter,
 			(line, type = "info") => (ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`)),
 			ctx.cwd,
+			checkoutSource(ctx.cwd),
 		);
 		return { adapter, ...opened };
 	}
