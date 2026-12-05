@@ -2,12 +2,20 @@
 import { spawn } from "node:child_process";
 import { constants, homedir } from "node:os";
 import { join } from "node:path";
+import { createDockerAdapter } from "./adapters/docker.ts";
 import { readConfig } from "./config.ts";
+import { prune } from "./lifecycle.ts";
 
 export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
 
 /** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
-const subcommands: Record<string, (args: string[]) => Promise<number>> = {};
+const subcommands: Record<string, (args: string[]) => Promise<number>> = {
+	// Adapters reachable from this machine; an unavailable one is skipped. docker-dind/daytona join with #17/#18.
+	prune: async () => {
+		const failures = await prune({ docker: createDockerAdapter() }, (line) => console.log(line));
+		return failures ? 1 : 0;
+	},
+};
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
 const valueFlags = ["--adapter", "--depth"];

@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { applyActiveTools } from "./active-tools.ts";
+import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
@@ -13,9 +14,11 @@ export const DEFAULT_ADAPTER = "docker";
 /** Builds the extension over a set of Sandbox adapters, keyed by the name `PI_SBX_ADAPTER` selects. */
 export function createExtension(adapters: Record<string, SandboxAdapter>) {
 	return (pi: ExtensionAPI) => {
-		if (process.env.PI_SBX !== "1") return;
+		if (process.env.PI_SBX !== "1") return refuseOutsideSandboxMode(pi);
 
-		const sandbox = new SandboxConnection(process.env.PI_SBX_ADAPTER || DEFAULT_ADAPTER, adapters);
+		const sandbox = new SandboxConnection(process.env.PI_SBX_ADAPTER || DEFAULT_ADAPTER, adapters, (type, data) =>
+			pi.appendEntry(type, data),
+		);
 		pi.registerTool(sandboxBashTool(sandbox));
 		pi.registerTool(sandboxReadTool(sandbox));
 		pi.registerTool(sandboxWriteTool(sandbox));
@@ -29,6 +32,11 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		});
 		// Tools registered later (e.g. MCP tools after connecting) are active on registration: re-apply every run.
 		pi.on("before_agent_start", (_event, ctx) => applyActiveTools(pi, ctx));
+		pi.on("before_agent_start", () => {
+			const notice = sandbox.takeNotice();
+			return notice ? { message: { customType: "pi-sbx", content: notice, display: true } } : undefined;
+		});
+		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
 		pi.on("user_bash", (_event, ctx) => {
 			const operations = bashOperations(sandbox, ctx);

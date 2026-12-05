@@ -52,7 +52,7 @@ export async function openSandbox(
 	return { id, optionalClis };
 }
 
-async function step<T>(
+export async function step<T>(
 	log: SetupLog,
 	name: string,
 	run: (stepLog: (line: string) => void) => Promise<T>,

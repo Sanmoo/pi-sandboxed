@@ -37,6 +37,10 @@ export interface Seam1Options {
 	env?: Record<string, string | undefined>;
 	/** Give the session a UI double (default true). */
 	ui?: boolean;
+	/** Persist the session to a file (`sessionFile` in the result), as `pi` does. */
+	persist?: boolean;
+	/** Reopen this session file, like `pi --session <file>`. */
+	sessionFile?: string;
 	/** Files written into the session's cwd before it starts, by relative path. */
 	files?: Record<string, string>;
 	/** Fills the (empty) cwd before the session starts, e.g. with a git repository. */
@@ -45,7 +49,7 @@ export interface Seam1Options {
 
 export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
 
-export async function startSeam1({ extensions, installed, env = {}, ui = true, prepare, files = {} }: Seam1Options) {
+export async function startSeam1({ extensions, installed, env = {}, ui = true, persist, sessionFile, prepare, files = {} }: Seam1Options) {
 	const networkAttempts: string[] = [];
 	const realFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: unknown) => {
@@ -99,7 +103,11 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 		thinkingLevel: "off",
 		modelRuntime,
 		resourceLoader,
-		sessionManager: installed ? SessionManager.create(cwd, join(root, "sessions")) : SessionManager.inMemory(cwd),
+		sessionManager: sessionFile
+			? SessionManager.open(sessionFile, undefined, cwd)
+			: installed || persist
+				? SessionManager.create(cwd, join(root, "sessions"))
+				: SessionManager.inMemory(cwd),
 		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
 	});
 
@@ -110,6 +118,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 		session,
 		faux,
 		cwd,
+		sessionFile: session.sessionManager.getSessionFile(),
 		ui: uiDouble,
 		networkAttempts,
 		/** Scripts one model tool call, prompts, and returns the tool result the model received. */
