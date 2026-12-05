@@ -8,7 +8,11 @@
       "./src/index.ts"
     ]
   },
+  "bin": {
+    "pi-sbx": "./bin/pi-sbx.js"
+  },
   "files": [
+    "bin",
     "src"
   ],
   "engines": {
