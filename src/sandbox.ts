@@ -3,7 +3,8 @@
 import { isAbsolute } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
-import { openSandbox } from "./setup.ts";
+import { githubCredentialStatus } from "./github.ts";
+import { openSandbox, type SetupLog } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
 export const WORKSPACE = "/workspace";
@@ -64,9 +65,10 @@ export class SandboxConnection {
 	private async create(ctx: ExtensionContext): Promise<SandboxHandle> {
 		const adapter = this.adapters[this.adapterName];
 		if (!adapter) throw new Error(`unknown Sandbox adapter "${this.adapterName}"`);
-		const id = await openSandbox(adapter, (line, type = "info") =>
-			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`),
-		);
+		const log: SetupLog = (line, type = "info") =>
+			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`);
+		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
+		const id = await openSandbox(adapter, log);
 		return { adapter, id };
 	}
 

@@ -37,11 +37,13 @@ export interface Seam1Options {
 	env?: Record<string, string | undefined>;
 	/** Give the session a UI double (default true). */
 	ui?: boolean;
+	/** Host cwd of the session (default: a new empty temp dir). */
+	cwd?: string;
 }
 
 export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
 
-export async function startSeam1({ extensions, installed, env = {}, ui = true }: Seam1Options) {
+export async function startSeam1({ extensions, installed, env = {}, ui = true, cwd }: Seam1Options) {
 	const networkAttempts: string[] = [];
 	const realFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: unknown) => {
@@ -51,7 +53,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 
 	const root = tempDir("seam1");
 	const agentDir = join(root, "agent");
-	const cwd = join(root, "work");
+	cwd ??= join(root, "work");
 	mkdirSync(cwd, { recursive: true });
 	const savedCwd = process.cwd();
 	if (installed) {
