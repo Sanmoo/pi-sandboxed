@@ -59,7 +59,7 @@ test("resuming the session reattaches the same Sandbox, state preserved, and the
 	await session(adapter, { sessionFile: file }, async (h) => {
 		const log = h.ui.notifications.map((n) => n.message);
 		assert.ok(log.some((line) => /sandbox: reattached sbx-1/.test(line)), log.join("\n"));
-		assert.ok(!log.some((line) => /image/.test(line)), `no image step on reattach: ${log}`);
+		assert.ok(!log.some((line) => /image|checkout|contract/.test(line)), `only the reattachment is logged: ${log}`);
 		assert.deepEqual(adapter.images, [adapter.images[0]], "no new image was built");
 		assert.deepEqual(await adapter.list(), [{ id: "sbx-1", state: "running" }]);
 		const registry = (globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:sessions")] as Map<string, { optionalClis: string[] }>;

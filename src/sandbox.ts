@@ -4,6 +4,7 @@ import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
+import { checkoutSource } from "./checkout.ts";
 import { openSandbox, type SetupLog } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
@@ -87,7 +88,7 @@ export class SandboxConnection {
 		if (record?.adapter === this.adapterName && (await reattach(adapter, record.sandboxId, log))) {
 			return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 		}
-		const { id, optionalClis } = await openSandbox(adapter, log, ctx.cwd);
+		const { id, optionalClis } = await openSandbox(adapter, log, ctx.cwd, checkoutSource(ctx.cwd));
 		if (record) this.notice = lostStateNotice(record);
 		this.appendEntry?.(RECORD_TYPE, { adapter: this.adapterName, sandboxId: id, optionalClis } satisfies SandboxRecord);
 		return { adapter, id, optionalClis };

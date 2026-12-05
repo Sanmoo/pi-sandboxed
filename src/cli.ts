@@ -18,7 +18,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 };
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
-const valueFlags = ["--adapter"];
+const valueFlags = ["--adapter", "--depth"];
 /** pi-sbx's own flags without a value (set to "1" in `flags`). */
 const booleanFlags = ["--rebuild"];
 
@@ -46,6 +46,8 @@ export async function main(args: string[]): Promise<number> {
 	if (!ADAPTER_NAMES.includes(adapter)) {
 		throw new Error(`Unknown adapter "${adapter}"; expected one of: ${ADAPTER_NAMES.join(", ")}`);
 	}
+	const depth = flags["--depth"];
+	if (depth !== undefined && !/^[1-9]\d*$/.test(depth)) throw new Error(`--depth needs a positive integer, got "${depth}"`);
 	// Pi expands a leading ~ in both variables.
 	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
 	const env = {
@@ -54,6 +56,8 @@ export async function main(args: string[]): Promise<number> {
 		PI_SBX_ADAPTER: adapter,
 		// The extension, not the launcher, builds the image.
 		PI_SBX_REBUILD: flags["--rebuild"],
+		// Copied history depth (#9); the extension reads it when it creates a Sandbox.
+		...(depth && { PI_SBX_DEPTH: depth }),
 		// Sandbox sessions live apart from ordinary ones, so plain `pi -c` never reopens one.
 		PI_CODING_AGENT_SESSION_DIR: join(agentDir, "sbx-sessions"),
 	};

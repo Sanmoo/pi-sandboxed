@@ -1,5 +1,6 @@
 // Opening a new Sandbox: environment, image, creation and Contract check, each step on its own log line.
 import type { SandboxAdapter } from "./adapter.ts";
+import { type CheckoutSource, copyCheckout } from "./checkout.ts";
 import { checkContract } from "./contract.ts";
 import { environmentKey, findEnvironment } from "./environment.ts";
 
@@ -12,10 +13,16 @@ export interface OpenedSandbox {
 }
 
 /**
- * Builds (if needed) the image of the session's Sandbox environment, creates a Sandbox from it and checks the
- * Contract; a Sandbox failing the check is destroyed. `PI_SBX_REBUILD=1` (`pi-sbx --rebuild`) forces the build.
+ * Builds (if needed) the image of the session's Sandbox environment, creates a Sandbox from it, checks the
+ * Contract and copies `checkout` into it; a Sandbox failing the check or the copy is destroyed.
+ * `PI_SBX_REBUILD=1` (`pi-sbx --rebuild`) forces the build.
  */
-export async function openSandbox(adapter: SandboxAdapter, log: SetupLog, cwd: string): Promise<OpenedSandbox> {
+export async function openSandbox(
+	adapter: SandboxAdapter,
+	log: SetupLog,
+	cwd: string,
+	checkout?: CheckoutSource,
+): Promise<OpenedSandbox> {
 	const started = performance.now();
 	const { environment, source } = findEnvironment(cwd);
 	if (source === "user") log(`pi-sbx · environment: no .pi-sbx/Dockerfile here; using your default environment ${environment.dir}`, "warning");
@@ -34,6 +41,13 @@ export async function openSandbox(adapter: SandboxAdapter, log: SetupLog, cwd: s
 		}),
 		(clis) => `ok; optional CLIs: ${clis.join(", ") || "none"}`,
 	);
+	// Only a newly created Sandbox gets the checkout; reattaching an existing one (#11) must skip this.
+	if (checkout) {
+		await copyCheckout(adapter, id, checkout, log).catch(async (error) => {
+			await adapter.destroy(id).catch(() => {});
+			throw error;
+		});
+	}
 	log(`pi-sbx · ready in ${((performance.now() - started) / 1000).toFixed(1)}s`);
 	return { id, optionalClis };
 }

@@ -93,6 +93,20 @@ test("without --adapter the user config's default adapter is used", () => {
 	assert.equal(runPiSbx(["--adapter", "daytona"], { config: { adapter: "docker-dind" } }).pi?.env.PI_SBX_ADAPTER, "daytona");
 });
 
+test("--depth <n> reaches the extension as PI_SBX_DEPTH and is not passed to pi", () => {
+	const r = runPiSbx(["--depth", "5", "-c"]);
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.pi?.env.PI_SBX_DEPTH, "5");
+	assert.deepEqual(r.pi?.argv, ["-c"]);
+	assert.equal(runPiSbx([]).pi?.env.PI_SBX_DEPTH, undefined);
+	for (const bad of ["0", "x", "1.5"]) {
+		const rejected = runPiSbx([`--depth=${bad}`]);
+		assert.notEqual(rejected.status, 0);
+		assert.equal(rejected.pi, undefined);
+		assert.match(rejected.stderr, /^pi-sbx: --depth/m);
+	}
+});
+
 test("pi-sbx exits with pi's exit code", () => {
 	assert.equal(runPiSbx([], { piExit: 3 }).status, 3);
 });
