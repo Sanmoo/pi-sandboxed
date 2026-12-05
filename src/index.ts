@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { createDockerAdapter } from "./adapters/docker.ts";
 import { applyActiveTools } from "./active-tools.ts";
+import { CONTEXT_SECTION, contextBlock } from "./context.ts";
 import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
@@ -29,6 +30,10 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		});
 		// Tools registered later (e.g. MCP tools after connecting) are active on registration: re-apply every run.
 		pi.on("before_agent_start", (_event, ctx) => applyActiveTools(pi, ctx));
+		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.
+		pi.on("before_agent_start", (event) => {
+			event.systemPromptOptions.sections[CONTEXT_SECTION] = contextBlock(sandbox.adapterName, sandbox.optionalClis ?? []);
+		});
 		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
 		pi.on("user_bash", (_event, ctx) => {
 			const operations = bashOperations(sandbox, ctx);
