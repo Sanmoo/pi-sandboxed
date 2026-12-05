@@ -1,8 +1,11 @@
 // pi-sandboxed: inert in ordinary sessions; with PI_SBX=1 the session's tools run in a Sandbox.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
-import { SandboxConnection } from "./sandbox.ts";
-import { sandboxBashTool } from "./tools/bash.ts";
+import { applyActiveTools } from "./active-tools.ts";
+import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
+import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
+import { sandboxGrepTool } from "./tools/grep.ts";
 
 export const DEFAULT_ADAPTER = "docker";
 
@@ -13,7 +16,23 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 
 		const sandbox = new SandboxConnection(process.env.PI_SBX_ADAPTER || DEFAULT_ADAPTER, adapters);
 		pi.registerTool(sandboxBashTool(sandbox));
-		pi.on("session_start", (_event, ctx) => sandbox.start(ctx));
+		pi.registerTool(sandboxReadTool(sandbox));
+		pi.registerTool(sandboxWriteTool(sandbox));
+		pi.registerTool(sandboxEditTool(sandbox));
+		pi.registerTool(sandboxLsTool(sandbox));
+		pi.registerTool(sandboxFindTool(sandbox));
+		pi.registerTool(sandboxGrepTool(sandbox));
+		pi.on("session_start", (_event, ctx) => {
+			applyActiveTools(pi, ctx);
+			return sandbox.start(ctx);
+		});
+		// Tools registered later (e.g. MCP tools after connecting) are active on registration: re-apply every run.
+		pi.on("before_agent_start", (_event, ctx) => applyActiveTools(pi, ctx));
+		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
+		pi.on("user_bash", (_event, ctx) => {
+			const operations = bashOperations(sandbox, ctx);
+			return { operations: { exec: (command, _hostCwd, options) => operations.exec(command, WORKSPACE, options) } };
+		});
 	};
 }
 
