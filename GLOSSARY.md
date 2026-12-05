@@ -1,0 +1,25 @@
+# pi-sandboxed
+
+A Pi extension that runs the tools of a session, and of its subagents, inside an isolated environment chosen per invocation.
+
+## Language
+
+**Sandbox**:
+The isolated environment where the tools of a sandbox-mode session (and of its child sessions) run. It belongs to the root session.
+_Avoid_: container, VM, box
+
+**Sandbox adapter**:
+The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`); every one implements the same interface (`src/adapter.ts`).
+_Avoid_: backend, provider, driver
+
+**Sandbox environment**:
+The `.pi-sbx/` directory of a repository, or the user's default environment, from which the Sandbox image is built.
+_Avoid_: devcontainer, image definition
+
+**Environment key**:
+The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter.
+_Avoid_: image tag, cache key
+
+**Contract**:
+The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`, `tar`, `find`, `grep`, and `dockerd` where the adapter needs it).
+_Avoid_: requirements; and do not call the Sandbox adapter's interface a "contract"

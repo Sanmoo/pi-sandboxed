@@ -1,0 +1,31 @@
+{
+  "name": "pi-sandboxed",
+  "version": "0.0.0",
+  "description": "Pi extension that runs a session's tools, subagents included, inside a Sandbox",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "files": [
+    "src"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test \"test/fast/**/*.test.ts\"",
+    "test:slow": "node --test \"test/slow/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
+  }
+}

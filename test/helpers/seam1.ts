@@ -1,0 +1,137 @@
+// Seam 1 harness: a real Pi session built with the SDK, offline, driven by pi-ai's faux provider (ADR-0001).
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import {
+	type FauxResponseStep,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxText,
+	fauxToolCall,
+} from "@earendil-works/pi-ai";
+import {
+	createAgentSession,
+	DefaultResourceLoader,
+	type ExtensionFactory,
+	ModelRuntime,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import { tempDir } from "./temp.ts";
+
+export interface UiDouble {
+	statuses: Map<string, string | undefined>;
+	notifications: { message: string; type?: string }[];
+}
+
+export interface Seam1Options {
+	/** Extensions loaded inline (they do not reach subagent children, see ADR-0001). */
+	extensions: ExtensionFactory[];
+	/** process.env overrides applied before the extensions load, restored on dispose. */
+	env?: Record<string, string | undefined>;
+	/** Give the session a UI double (default true). */
+	ui?: boolean;
+}
+
+export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
+
+export async function startSeam1({ extensions, env = {}, ui = true }: Seam1Options) {
+	const networkAttempts: string[] = [];
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = (async (input: unknown) => {
+		networkAttempts.push(String(input));
+		throw new Error(`network access in Seam 1: ${String(input)}`);
+	}) as typeof fetch;
+
+	const root = tempDir("seam1");
+	const agentDir = join(root, "agent");
+	const cwd = join(root, "work");
+	mkdirSync(cwd, { recursive: true });
+	const savedEnv = new Map<string, string | undefined>();
+	for (const [k, v] of Object.entries({ PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env })) {
+		savedEnv.set(k, process.env[k]);
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
+	const modelRuntime = await ModelRuntime.create({
+		authPath: join(agentDir, "auth.json"),
+		modelsPath: null,
+		refreshOnCreate: false,
+	});
+	modelRuntime.registerNativeProvider(faux.provider);
+
+	const resourceLoader = new DefaultResourceLoader({
+		cwd,
+		agentDir,
+		settingsManager: SettingsManager.inMemory(),
+		extensionFactories: extensions,
+		noContextFiles: true,
+	});
+	await resourceLoader.reload();
+
+	const { session } = await createAgentSession({
+		cwd,
+		agentDir,
+		model: faux.getModel(),
+		thinkingLevel: "off",
+		modelRuntime,
+		resourceLoader,
+		sessionManager: SessionManager.inMemory(cwd),
+		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
+	});
+
+	const uiDouble: UiDouble = { statuses: new Map(), notifications: [] };
+	await session.bindExtensions(ui ? { uiContext: createUiContext(uiDouble), mode: "tui" } : {});
+
+	return {
+		session,
+		faux,
+		cwd,
+		ui: uiDouble,
+		networkAttempts,
+		/** Scripts one model tool call, prompts, and returns the tool result the model received. */
+		async callTool(name: string, args: Parameters<typeof fauxToolCall>[1]) {
+			let result: { text: string; isError: boolean } | undefined;
+			faux.setResponses([
+				fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" }),
+				((context) => {
+					const last = context.messages.at(-1);
+					if (last?.role === "toolResult") {
+						const text = last.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+						result = { text, isError: last.isError };
+					}
+					return fauxAssistantMessage(fauxText("done"));
+				}) satisfies FauxResponseStep,
+			]);
+			await session.prompt(`call ${name}`);
+			if (!result) throw new Error(`no tool result for ${name}`);
+			return result;
+		},
+		async dispose() {
+			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			session.dispose();
+			globalThis.fetch = realFetch;
+			for (const [k, v] of savedEnv) {
+				if (v === undefined) delete process.env[k];
+				else process.env[k] = v;
+			}
+		},
+	};
+}
+
+// Pi spreads the UI context, so every method must be an own property of a plain object (ADR-0001).
+function createUiContext(ui: UiDouble) {
+	return {
+		select: async () => undefined,
+		confirm: async () => false,
+		input: async () => undefined,
+		editor: async () => undefined,
+		notify: (message: string, type?: string) => ui.notifications.push({ message, type }),
+		setStatus: (key: string, text: string | undefined) => ui.statuses.set(key, text),
+		setWidget: () => {},
+		setTitle: () => {},
+		onTerminalInput: () => () => {},
+		theme: { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (t: string) => t },
+	} as never;
+}
