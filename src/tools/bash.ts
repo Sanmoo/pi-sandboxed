@@ -23,7 +23,7 @@ export function sandboxBashTool(sandbox: SandboxConnection) {
 	};
 }
 
-function bashOperations(sandbox: SandboxConnection, ctx: ExtensionContext): BashOperations {
+export function bashOperations(sandbox: SandboxConnection, ctx: ExtensionContext): BashOperations {
 	return {
 		async exec(command, cwd, { onData, signal, timeout, env = {} }) {
 			const timer = timeout ? AbortSignal.timeout(timeout * 1000) : undefined;

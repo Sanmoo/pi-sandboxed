@@ -1,5 +1,5 @@
 // Seam 1 harness: a real Pi session built with the SDK, offline, driven by pi-ai's faux provider (ADR-0001).
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type FauxResponseStep,
@@ -21,11 +21,18 @@ import { tempDir } from "./temp.ts";
 export interface UiDouble {
 	statuses: Map<string, string | undefined>;
 	notifications: { message: string; type?: string }[];
+	/** Titles of every select/confirm/input/editor dialog opened. */
+	prompts: string[];
 }
 
 export interface Seam1Options {
 	/** Extensions loaded inline (they do not reach subagent children, see ADR-0001). */
 	extensions: ExtensionFactory[];
+	/**
+	 * Extension module paths written to the agent dir's settings.json, the way the user installs them;
+	 * unlike inline ones they reach subagent children. Turns on persisted sessions and chdir into the cwd.
+	 */
+	installed?: string[];
 	/** process.env overrides applied before the extensions load, restored on dispose. */
 	env?: Record<string, string | undefined>;
 	/** Give the session a UI double (default true). */
@@ -34,7 +41,7 @@ export interface Seam1Options {
 
 export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
 
-export async function startSeam1({ extensions, env = {}, ui = true }: Seam1Options) {
+export async function startSeam1({ extensions, installed, env = {}, ui = true }: Seam1Options) {
 	const networkAttempts: string[] = [];
 	const realFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: unknown) => {
@@ -46,6 +53,12 @@ export async function startSeam1({ extensions, env = {}, ui = true }: Seam1Optio
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "work");
 	mkdirSync(cwd, { recursive: true });
+	const savedCwd = process.cwd();
+	if (installed) {
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: installed }));
+		process.chdir(cwd); // pi-subagents gives children process.cwd()
+	}
 	const savedEnv = new Map<string, string | undefined>();
 	for (const [k, v] of Object.entries({ PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env })) {
 		savedEnv.set(k, process.env[k]);
@@ -64,7 +77,7 @@ export async function startSeam1({ extensions, env = {}, ui = true }: Seam1Optio
 	const resourceLoader = new DefaultResourceLoader({
 		cwd,
 		agentDir,
-		settingsManager: SettingsManager.inMemory(),
+		settingsManager: installed ? SettingsManager.create(cwd, agentDir) : SettingsManager.inMemory(),
 		extensionFactories: extensions,
 		noContextFiles: true,
 	});
@@ -77,11 +90,11 @@ export async function startSeam1({ extensions, env = {}, ui = true }: Seam1Optio
 		thinkingLevel: "off",
 		modelRuntime,
 		resourceLoader,
-		sessionManager: SessionManager.inMemory(cwd),
+		sessionManager: installed ? SessionManager.create(cwd, join(root, "sessions")) : SessionManager.inMemory(cwd),
 		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
 	});
 
-	const uiDouble: UiDouble = { statuses: new Map(), notifications: [] };
+	const uiDouble: UiDouble = { statuses: new Map(), notifications: [], prompts: [] };
 	await session.bindExtensions(ui ? { uiContext: createUiContext(uiDouble), mode: "tui" } : {});
 
 	return {
@@ -111,6 +124,7 @@ export async function startSeam1({ extensions, env = {}, ui = true }: Seam1Optio
 		async dispose() {
 			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			session.dispose();
+			process.chdir(savedCwd);
 			globalThis.fetch = realFetch;
 			for (const [k, v] of savedEnv) {
 				if (v === undefined) delete process.env[k];
@@ -123,10 +137,10 @@ export async function startSeam1({ extensions, env = {}, ui = true }: Seam1Optio
 // Pi spreads the UI context, so every method must be an own property of a plain object (ADR-0001).
 function createUiContext(ui: UiDouble) {
 	return {
-		select: async () => undefined,
-		confirm: async () => false,
-		input: async () => undefined,
-		editor: async () => undefined,
+		select: async (title: string) => void ui.prompts.push(title),
+		confirm: async (title: string) => (ui.prompts.push(title), false),
+		input: async (title: string) => void ui.prompts.push(title),
+		editor: async (title: string) => void ui.prompts.push(title),
 		notify: (message: string, type?: string) => ui.notifications.push({ message, type }),
 		setStatus: (key: string, text: string | undefined) => ui.statuses.set(key, text),
 		setWidget: () => {},

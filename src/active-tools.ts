@@ -1,0 +1,46 @@
+// The tools a sandbox-mode session offers the model: the remote built-ins, this extension's own tools, and an
+// allowlist of tools from other extensions that never touch the code. Everything else stays inactive.
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+export const REMOTE_BUILTINS = ["bash", "read", "write", "edit", "ls", "find", "grep"];
+
+/**
+ * Tools of other extensions that stay active. `codemode` and `tool_search` are deliberately absent: codemode
+ * scripts can call inactive (e.g. MCP) tools, which would bypass this list.
+ */
+export const ALLOWLIST = [
+	// pi-web-access: web search, page fetching, reading stored search results, source checking.
+	"web_search",
+	"fetch_content",
+	"get_search_content",
+	"source_check",
+	"web_enable",
+	// @tintinweb/pi-tasks
+	"TaskCreate",
+	"TaskExecute",
+	"TaskGet",
+	"TaskList",
+	"TaskOutput",
+	"TaskStop",
+	"TaskUpdate",
+	// @gotgenes/pi-subagents (ask_parent/notify_parent are the tools a child gets)
+	"subagent",
+	"get_subagent_result",
+	"steer_subagent",
+	"ask_parent",
+	"notify_parent",
+];
+
+export function applyActiveTools(pi: ExtensionAPI, ctx: ExtensionContext) {
+	const all = pi.getAllTools();
+	// Our tools share the source of the bash override registered by this extension.
+	const ownSource = all.find((t) => t.name === "bash")?.sourceInfo.path;
+	const allowed = new Set([
+		...REMOTE_BUILTINS,
+		...ALLOWLIST,
+		...all.filter((t) => t.sourceInfo.path === ownSource).map((t) => t.name),
+	]);
+	// A subagent child already has its agent type's tool list; only narrow it, never widen (e.g. Explore has no write).
+	const candidates = ctx.sessionManager.getHeader()?.parentSession ? pi.getActiveTools() : all.map((t) => t.name);
+	pi.setActiveTools(candidates.filter((name) => allowed.has(name)));
+}
