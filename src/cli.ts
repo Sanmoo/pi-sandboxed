@@ -1,0 +1,64 @@
+// The `pi-sbx` command: starts `pi` in sandbox mode, or runs one of pi-sbx's own subcommands.
+import { spawn } from "node:child_process";
+import { constants, homedir } from "node:os";
+import { join } from "node:path";
+import { readConfig } from "./config.ts";
+
+export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
+
+/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
+const subcommands: Record<string, (args: string[]) => Promise<number>> = {};
+
+/** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
+const valueFlags = ["--adapter"];
+
+/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`) from the arguments passed to `pi` unchanged. */
+function parseArgs(args: string[]): { flags: Record<string, string>; rest: string[] } {
+	const flags: Record<string, string> = {};
+	const rest: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const [name, inline] = args[i].split(/=(.*)/s);
+		if (!valueFlags.includes(name)) rest.push(args[i]);
+		else if (inline !== undefined) flags[name] = inline;
+		else if (i + 1 < args.length) flags[name] = args[++i];
+		else throw new Error(`${name} needs a value`);
+	}
+	return { flags, rest };
+}
+
+export async function main(args: string[]): Promise<number> {
+	const subcommand = subcommands[args[0]];
+	if (subcommand) return subcommand(args.slice(1));
+
+	const { flags, rest } = parseArgs(args);
+	const adapter = flags["--adapter"] ?? readConfig().adapter ?? "docker";
+	if (!ADAPTER_NAMES.includes(adapter)) {
+		throw new Error(`Unknown adapter "${adapter}"; expected one of: ${ADAPTER_NAMES.join(", ")}`);
+	}
+	// Pi expands a leading ~ in both variables.
+	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
+	const env = {
+		...process.env,
+		PI_SBX: "1",
+		PI_SBX_ADAPTER: adapter,
+		// Sandbox sessions live apart from ordinary ones, so plain `pi -c` never reopens one.
+		PI_CODING_AGENT_SESSION_DIR: join(agentDir, "sbx-sessions"),
+	};
+	return runPi(rest, env);
+}
+
+function runPi(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("pi", args, { stdio: "inherit", env });
+		// The terminal already sends Ctrl-C to pi (same process group): only keep it from killing pi-sbx.
+		const forward = (signal: NodeJS.Signals) => signal !== "SIGINT" && child.kill(signal);
+		const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+		for (const signal of signals) process.on(signal, forward);
+		child.on("error", (error) => reject(new Error(`Could not start pi: ${error.message}`)));
+		child.on("exit", (code, signal) => {
+			for (const s of signals) process.off(s, forward);
+			// Shell convention for a child killed by a signal.
+			resolve(code ?? 128 + (signal ? constants.signals[signal] : 0));
+		});
+	});
+}

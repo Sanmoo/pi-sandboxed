@@ -1,0 +1,25 @@
+// The user's pi-sbx configuration directory and its config file.
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** `$PI_SBX_CONFIG_DIR`, else `$XDG_CONFIG_HOME/pi-sbx`, else `~/.config/pi-sbx`. */
+export function configDir(): string {
+	return process.env.PI_SBX_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "pi-sbx");
+}
+
+export interface Config {
+	/** Default Sandbox adapter when `--adapter` is not given. */
+	adapter?: string;
+}
+
+/** Reads `config.json` from the config dir; a missing file is an empty config. */
+export function readConfig(): Config {
+	const file = join(configDir(), "config.json");
+	if (!existsSync(file)) return {};
+	try {
+		return JSON.parse(readFileSync(file, "utf8"));
+	} catch (error) {
+		throw new Error(`Invalid pi-sbx config ${file}: ${(error as Error).message}`);
+	}
+}
