@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type FauxResponseStep, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { RECORD_TYPE } from "../../src/lifecycle.ts";
 import { SandboxConnection } from "../../src/sandbox.ts";
 import { installDouble, installedDoublePath } from "../helpers/installed-double.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
@@ -75,6 +76,7 @@ test("a subagent's tools run in the parent session's Sandbox", async () => {
 		assert.deepEqual(results.A!.map((r) => r.isError), [false]);
 		const sandboxes = await adapter.list();
 		assert.equal(sandboxes.length, 1, "the child reused the parent's Sandbox instead of creating one");
+		assert.equal(sandboxes[0]!.state, "running", "a finished child does not stop the root's Sandbox");
 		assert.equal(readFileSync(adapter.hostPath(sandboxes[0]!.id, "/workspace/from-child"), "utf8"), "child\n");
 		assert.equal(existsSync(join(h.cwd, "from-child")), false, "nothing written on the host cwd");
 	});
@@ -94,12 +96,30 @@ test("parallel subagents see each other's changes in /workspace", async () => {
 	});
 });
 
+/** As if the child ran where the root's registry entry is not visible (e.g. another process). */
+function hideRootFromRegistry(h: Seam1) {
+	const registry = (globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:sessions")] as Map<string, unknown>;
+	assert.ok(registry.delete(h.session.sessionManager.getSessionId()), "the root published its Sandbox");
+}
+
+test("a subagent outside the root's registry finds the Sandbox in the parent's session file", async () => {
+	const adapter = createTempDirAdapter();
+	await withSubagents(adapter, async (h) => {
+		hideRootFromRegistry(h);
+		const results = await runChildren(h, { A: ["echo child > from-child"] });
+		assert.equal(results.A![0]!.isError, false, results.A![0]!.text);
+		const sandboxes = await adapter.list();
+		assert.equal(sandboxes.length, 1);
+		assert.ok(existsSync(adapter.hostPath(sandboxes[0]!.id, "/workspace/from-child")));
+	});
+});
+
 test("a subagent that cannot resolve the parent's Sandbox refuses to run and never runs on the host", async () => {
 	const adapter = createTempDirAdapter();
 	await withSubagents(adapter, async (h) => {
-		// As if the child ran where the root's registry entry is not visible (e.g. another process).
-		const registry = (globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:sessions")] as Map<string, unknown>;
-		assert.ok(registry.delete(h.session.sessionManager.getSessionId()), "the root published its Sandbox");
+		hideRootFromRegistry(h);
+		// The parent's session file then names a Sandbox of an adapter this process does not have.
+		h.session.sessionManager.appendCustomEntry(RECORD_TYPE, { adapter: "elsewhere", sandboxId: "x" });
 		const results = await runChildren(h, { A: ["echo host > marker"] });
 		assert.equal(results.A![0]!.isError, true);
 		assert.match(results.A![0]!.text, /Sandbox unreachable.*parent session.*Nothing was run on the host/s);
@@ -113,7 +133,11 @@ test("a subagent that cannot resolve the parent's Sandbox refuses to run and nev
 test("a session forked from another (parentSession is a file path) is a root and gets its own Sandbox", async () => {
 	const adapter = createTempDirAdapter();
 	const ctx = {
-		sessionManager: { getHeader: () => ({ parentSession: "/sessions/previous.jsonl" }), getSessionId: () => "forked" },
+		sessionManager: {
+			getHeader: () => ({ parentSession: "/sessions/previous.jsonl" }),
+			getSessionId: () => "forked",
+			getEntries: () => [],
+		},
 		ui: { setStatus: () => {} },
 	} as unknown as ExtensionContext;
 	await new SandboxConnection("double", { double: adapter }).start(ctx);

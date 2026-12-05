@@ -10,13 +10,14 @@ const repoRoot = join(import.meta.dirname, "../..");
 
 interface Run {
 	status: number | null;
+	stdout: string;
 	stderr: string;
 	/** What the fake `pi` received, or undefined if it never ran. */
 	pi?: { argv: string[]; env: Record<string, string | undefined> };
 }
 
 /** Runs `pi-sbx` with `args` in a fresh home; `config` is written to the pi-sbx config file when given. */
-function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; bin?: string } = {}): Run & { home: string } {
+function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; bin?: string; docker?: string } = {}): Run & { home: string } {
 	const home = tempDir("launcher");
 	const binDir = join(home, "bin");
 	mkdirSync(binDir);
@@ -26,6 +27,10 @@ function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; 
 		`#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\nprocess.exit(${options.piExit ?? 0});\n`,
 	);
 	chmodSync(join(binDir, "pi"), 0o755);
+	if (options.docker !== undefined) {
+		writeFileSync(join(binDir, "docker"), `#!${process.execPath}\n${options.docker}\n`);
+		chmodSync(join(binDir, "docker"), 0o755);
+	}
 	const configDir = join(home, "config");
 	if (options.config !== undefined) {
 		mkdirSync(configDir);
@@ -45,7 +50,7 @@ function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; 
 	try {
 		pi = JSON.parse(readFileSync(out, "utf8"));
 	} catch {}
-	return { status: r.status, stderr: r.stderr, pi, home };
+	return { status: r.status, stdout: r.stdout, stderr: r.stderr, pi, home };
 }
 
 test("pi-sbx starts pi in sandbox mode, with the sandbox sessions dir and the docker adapter", () => {
@@ -100,4 +105,25 @@ test("pi-sbx runs from an installed package, under node_modules", () => {
 	assert.equal(r.stderr, "");
 	assert.deepEqual(r.pi?.argv, ["hi"]);
 	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "daytona");
+});
+
+test("pi-sbx prune removes only the stopped Sandboxes the extension created, without starting pi", () => {
+	// Fake docker: `ps` lists the labelled containers; every call is appended to calls.log.
+	const docker = `const fs = require("node:fs"), args = process.argv.slice(2);
+fs.appendFileSync(require("node:path").join(process.env.HOME, "calls.log"), JSON.stringify(args) + "\\n");
+if (args[0] === "ps") process.stdout.write("aaa running\\nbbb exited\\nccc created\\n");`;
+	const r = runPiSbx(["prune"], { docker });
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.pi, undefined);
+	const calls = readFileSync(join(r.home, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+	assert.ok(calls[0]!.includes("label=pi-sandboxed.adapter=docker"), `ps filters on the extension's label: ${calls[0]}`);
+	assert.deepEqual(calls.slice(1).map((c) => c.at(-1)), ["bbb", "ccc"]);
+	assert.ok(calls.slice(1).every((c) => c[0] === "rm"));
+	assert.match(r.stdout, /docker: removed bbb\ndocker: removed ccc/);
+});
+
+test("pi-sbx prune skips an adapter that is not available", () => {
+	const r = runPiSbx(["prune"], { docker: `process.stderr.write("Cannot connect to the Docker daemon"); process.exit(1);` });
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(r.stdout, /docker: skipped \(.*Cannot connect to the Docker daemon/);
 });

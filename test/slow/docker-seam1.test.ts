@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { createExtension } from "../../src/index.ts";
+import { prune } from "../../src/lifecycle.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
 
@@ -20,7 +21,7 @@ async function withSession(env: Record<string, string>, body: (h: Seam1) => Prom
 		assert.deepEqual(h.networkAttempts, [], "Seam 1 must not reach the network");
 	} finally {
 		await h.dispose();
-		// Lifecycle on shutdown is #11; until then each scenario removes its own container.
+		// Shutdown only stops the container; each scenario removes its own.
 		for (const { id } of await docker.adapter.list()) await docker.adapter.destroy(id);
 	}
 }
@@ -75,4 +76,50 @@ test("docker: a bash timeout is reported as a timeout and the Sandbox stays runn
 		const after = await h.callTool("bash", { command: "echo alive" });
 		assert.equal(after.text.trim(), "alive");
 	});
+});
+
+test("docker: quitting stops the container and resuming the session reattaches it with installed tools kept", async () => {
+	const open = (sessionFile?: string) =>
+		startSeam1({
+			extensions: [createExtension({ docker: docker.adapter })],
+			env: { PI_SBX: "1", PI_SBX_ADAPTER: "docker" },
+			persist: true,
+			sessionFile,
+		});
+	const first = await open();
+	try {
+		const r = await first.callTool("bash", { command: "printf '#!/bin/sh\\necho installed\\n' > /usr/local/bin/mytool && chmod +x /usr/local/bin/mytool && echo kept > notes" });
+		assert.equal(r.isError, false, r.text);
+	} finally {
+		await first.dispose();
+	}
+	const [stopped] = await docker.adapter.list();
+	assert.equal(stopped?.state, "stopped");
+
+	const second = await open(first.sessionFile);
+	try {
+		const log = second.ui.notifications.map((n) => n.message);
+		assert.ok(log.some((line) => line.includes(`reattached ${stopped!.id}`)), log.join("\n"));
+		assert.ok(!log.some((line) => /image/.test(line)), log.join("\n"));
+		const r = await second.callTool("bash", { command: "mytool; cat notes" });
+		assert.equal(r.text, "installed\nkept\n");
+	} finally {
+		await second.dispose();
+		for (const { id } of await docker.adapter.list()) await docker.adapter.destroy(id);
+	}
+});
+
+test("docker: prune removes stopped containers and keeps running ones", async () => {
+	const image = await docker.adapter.ensureImage({ dir: join(import.meta.dirname, "../../environment") }, "prune-test", () => {});
+	const running = await docker.adapter.create(image);
+	const stopped = await docker.adapter.create(image);
+	await docker.adapter.stop(stopped);
+	try {
+		const lines: string[] = [];
+		assert.equal(await prune({ docker: docker.adapter }, (line) => lines.push(line)), 0);
+		assert.deepEqual(lines, [`docker: removed ${stopped}`]);
+		assert.deepEqual(await docker.adapter.list(), [{ id: running, state: "running" }]);
+	} finally {
+		await docker.adapter.destroy(running);
+	}
 });

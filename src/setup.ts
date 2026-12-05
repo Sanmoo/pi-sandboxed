@@ -17,7 +17,7 @@ export async function openSandbox(adapter: SandboxAdapter, log: SetupLog): Promi
 	return id;
 }
 
-async function step<T>(
+export async function step<T>(
 	log: SetupLog,
 	name: string,
 	run: (stepLog: (line: string) => void) => Promise<T>,
