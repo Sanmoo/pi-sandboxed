@@ -6,6 +6,7 @@ import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
 import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { syncCommits } from "./sync.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
 import { sandboxGrepTool } from "./tools/grep.ts";
@@ -39,6 +40,7 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			const notice = sandbox.takeNotice();
 			return notice ? { message: { customType: "pi-sbx", content: notice, display: true } } : undefined;
 		});
+		pi.on("turn_end", (_event, ctx) => (sandbox.ownsSandbox ? syncCommits(sandbox, ctx) : undefined));
 		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.
 		pi.on("before_agent_start", (event) => {

@@ -61,6 +61,11 @@ export class SandboxConnection {
 		this.appendEntry = appendEntry;
 	}
 
+	/** Whether this is the root session (not a subagent child) and its Sandbox is open. */
+	get ownsSandbox(): boolean {
+		return this.owned && this.sandbox !== undefined;
+	}
+
 	/** Optional CLIs found in the session's Sandbox; undefined while it is not reachable. */
 	get optionalClis(): string[] | undefined {
 		return this.sandbox?.optionalClis;
