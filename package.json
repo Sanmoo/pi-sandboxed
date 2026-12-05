@@ -13,6 +13,7 @@
   },
   "files": [
     "bin",
+    "environment",
     "src"
   ],
   "engines": {
@@ -20,7 +21,7 @@
   },
   "scripts": {
     "test": "node --test \"test/fast/**/*.test.ts\"",
-    "test:slow": "node --test \"test/slow/**/*.test.ts\"",
+    "test:slow": "node --test --test-concurrency=1 \"test/slow/**/*.test.ts\"",
     "typecheck": "tsc"
   },
   "peerDependencies": {

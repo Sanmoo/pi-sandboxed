@@ -2,6 +2,7 @@
 // without a reachable Sandbox it throws, and nothing ever falls back to the host.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
+import { openSandbox } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
 export const WORKSPACE = "/workspace";
@@ -32,8 +33,9 @@ export class SandboxConnection {
 		try {
 			const adapter = this.adapters[this.adapterName];
 			if (!adapter) throw new Error(`unknown Sandbox adapter "${this.adapterName}"`);
-			// shortcut: no Sandbox environment yet, so the image is a placeholder; #6/#8 resolve it with ensureImage.
-			const id = await adapter.create("default");
+			const id = await openSandbox(adapter, (line, type = "info") =>
+				ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`),
+			);
 			this.sandbox = { adapter, id };
 			this.setStatus(ctx, "running");
 		} catch (error) {

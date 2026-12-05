@@ -1,6 +1,7 @@
 // pi-sandboxed: inert in ordinary sessions; with PI_SBX=1 the session's tools run in a Sandbox.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
+import { createDockerAdapter } from "./adapters/docker.ts";
 import { SandboxConnection } from "./sandbox.ts";
 import { sandboxBashTool } from "./tools/bash.ts";
 
@@ -17,5 +18,5 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 	};
 }
 
-// Real adapters are added by their own tickets (#6 docker, #17 docker-dind, #18 daytona).
-export default createExtension({});
+// docker-dind (#17) and daytona (#18) are added by their own tickets.
+export default createExtension({ docker: createDockerAdapter() });
