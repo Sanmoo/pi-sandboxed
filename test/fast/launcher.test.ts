@@ -1,0 +1,103 @@
+// Seam 3: the `pi-sbx` launcher run as a process, with a fake `pi` first on PATH.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { tempDir } from "../helpers/temp.ts";
+
+const repoRoot = join(import.meta.dirname, "../..");
+
+interface Run {
+	status: number | null;
+	stderr: string;
+	/** What the fake `pi` received, or undefined if it never ran. */
+	pi?: { argv: string[]; env: Record<string, string | undefined> };
+}
+
+/** Runs `pi-sbx` with `args` in a fresh home; `config` is written to the pi-sbx config file when given. */
+function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; bin?: string } = {}): Run & { home: string } {
+	const home = tempDir("launcher");
+	const binDir = join(home, "bin");
+	mkdirSync(binDir);
+	const out = join(home, "pi-received.json");
+	writeFileSync(
+		join(binDir, "pi"),
+		`#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\nprocess.exit(${options.piExit ?? 0});\n`,
+	);
+	chmodSync(join(binDir, "pi"), 0o755);
+	const configDir = join(home, "config");
+	if (options.config !== undefined) {
+		mkdirSync(configDir);
+		writeFileSync(join(configDir, "config.json"), JSON.stringify(options.config));
+	}
+	const r = spawnSync(process.execPath, [options.bin ?? join(repoRoot, "bin/pi-sbx.js"), ...args], {
+		cwd: home,
+		encoding: "utf8",
+		env: {
+			PATH: `${binDir}:${process.env.PATH}`,
+			HOME: home,
+			PI_CODING_AGENT_DIR: join(home, "agent"),
+			PI_SBX_CONFIG_DIR: configDir,
+		},
+	});
+	let pi: Run["pi"];
+	try {
+		pi = JSON.parse(readFileSync(out, "utf8"));
+	} catch {}
+	return { status: r.status, stderr: r.stderr, pi, home };
+}
+
+test("pi-sbx starts pi in sandbox mode, with the sandbox sessions dir and the docker adapter", () => {
+	const r = runPiSbx([]);
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.pi?.env.PI_SBX, "1");
+	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "docker");
+	assert.equal(r.pi?.env.PI_CODING_AGENT_SESSION_DIR, join(r.home, "agent/sbx-sessions"));
+});
+
+test("arguments other than pi-sbx's own reach pi unchanged", () => {
+	const args = ["-c", "--session", "abc", "--resume", "--model", "x", "fix the --adapter docs", "--", "-p"];
+	const r = runPiSbx(["--adapter", "daytona", ...args.slice(0, 3), "--adapter=docker-dind", ...args.slice(3)]);
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(r.pi?.argv, args);
+	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "docker-dind", "the last --adapter wins");
+});
+
+test("--adapter accepts docker, docker-dind and daytona", () => {
+	for (const adapter of ["docker", "docker-dind", "daytona"]) {
+		const r = runPiSbx(["--adapter", adapter]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(r.pi?.env.PI_SBX_ADAPTER, adapter);
+	}
+});
+
+test("an unknown adapter ends with an error, without starting pi", () => {
+	for (const [args, config] of [[["--adapter", "podman"]], [[], { adapter: "podman" }], [["--adapter"]]] as const) {
+		const r = runPiSbx([...args], { config });
+		assert.notEqual(r.status, 0);
+		assert.equal(r.pi, undefined);
+		assert.match(r.stderr, /^pi-sbx: .*(podman|needs a value)/m);
+	}
+});
+
+test("without --adapter the user config's default adapter is used", () => {
+	const r = runPiSbx(["-c"], { config: { adapter: "docker-dind" } });
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "docker-dind");
+	assert.equal(runPiSbx(["--adapter", "daytona"], { config: { adapter: "docker-dind" } }).pi?.env.PI_SBX_ADAPTER, "daytona");
+});
+
+test("pi-sbx exits with pi's exit code", () => {
+	assert.equal(runPiSbx([], { piExit: 3 }).status, 3);
+});
+
+test("pi-sbx runs from an installed package, under node_modules", () => {
+	const installed = join(tempDir("installed"), "node_modules/pi-sandboxed");
+	for (const path of ["package.json", "bin", "src"]) cpSync(join(repoRoot, path), join(installed, path), { recursive: true });
+	const r = runPiSbx(["--adapter", "daytona", "hi"], { bin: join(installed, "bin/pi-sbx.js") });
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.stderr, "");
+	assert.deepEqual(r.pi?.argv, ["hi"]);
+	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "daytona");
+});
