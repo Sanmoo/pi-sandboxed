@@ -37,11 +37,13 @@ export interface Seam1Options {
 	env?: Record<string, string | undefined>;
 	/** Give the session a UI double (default true). */
 	ui?: boolean;
+	/** Fills the (empty) cwd before the session starts, e.g. with a git repository. */
+	prepare?: (cwd: string) => void;
 }
 
 export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
 
-export async function startSeam1({ extensions, installed, env = {}, ui = true }: Seam1Options) {
+export async function startSeam1({ extensions, installed, env = {}, ui = true, prepare }: Seam1Options) {
 	const networkAttempts: string[] = [];
 	const realFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: unknown) => {
@@ -53,6 +55,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true }:
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "work");
 	mkdirSync(cwd, { recursive: true });
+	prepare?.(cwd);
 	const savedCwd = process.cwd();
 	if (installed) {
 		mkdirSync(agentDir, { recursive: true });

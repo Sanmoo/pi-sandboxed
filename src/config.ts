@@ -11,6 +11,10 @@ export function configDir(): string {
 export interface Config {
 	/** Default Sandbox adapter when `--adapter` is not given. */
 	adapter?: string;
+	/** Gitignored paths (relative to the repository root) copied into a new Sandbox anyway. */
+	carry?: string[];
+	/** Command run in /workspace after the checkout is copied; its failure is only a warning. */
+	postCopy?: string;
 }
 
 /** Reads `config.json` from the config dir; a missing file is an empty config. */
