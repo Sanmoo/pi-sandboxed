@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { createExtension } from "../../src/index.ts";
-import { prune } from "../../src/lifecycle.ts";
+import { prune, sandboxRecord } from "../../src/lifecycle.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter, type TempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 
@@ -62,6 +62,10 @@ test("resuming the session reattaches the same Sandbox, state preserved, and the
 		assert.ok(!log.some((line) => /image/.test(line)), `no image step on reattach: ${log}`);
 		assert.deepEqual(adapter.images, [adapter.images[0]], "no new image was built");
 		assert.deepEqual(await adapter.list(), [{ id: "sbx-1", state: "running" }]);
+		const registry = (globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:sessions")] as Map<string, { optionalClis: string[] }>;
+		const recorded = sandboxRecord(h.session.sessionManager.getEntries())?.optionalClis;
+		assert.ok(Array.isArray(recorded), "the Contract check's optional CLIs are recorded");
+		assert.deepEqual(registry.get(h.session.sessionManager.getSessionId())?.optionalClis, recorded, "and reused on reattach");
 		const r = await h.callTool("bash", { command: "cat notes ../usr/local/bin/mytool" });
 		assert.equal(r.text, "kept\ntool\n");
 		assert.doesNotMatch(await modelContext(h), /previous state/);

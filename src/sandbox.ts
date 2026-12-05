@@ -22,6 +22,8 @@ export class SandboxUnreachableError extends Error {
 interface SandboxHandle {
 	adapter: SandboxAdapter;
 	id: string;
+	/** Optional CLIs the Contract check found in the Sandbox (#13's context block reads them). */
+	optionalClis: string[];
 }
 
 /**
@@ -57,6 +59,11 @@ export class SandboxConnection {
 		this.appendEntry = appendEntry;
 	}
 
+	/** Optional CLIs found in the session's Sandbox; undefined while it is not reachable. */
+	get optionalClis(): string[] | undefined {
+		return this.sandbox?.optionalClis;
+	}
+
 	async start(ctx: ExtensionContext): Promise<void> {
 		this.setStatus(ctx, "starting");
 		try {
@@ -78,12 +85,12 @@ export class SandboxConnection {
 			ctx.hasUI ? ctx.ui.notify(line, type) : process.stderr.write(`${line}\n`);
 		const record = sandboxRecord(ctx.sessionManager.getEntries());
 		if (record?.adapter === this.adapterName && (await reattach(adapter, record.sandboxId, log))) {
-			return { adapter, id: record.sandboxId };
+			return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 		}
-		const id = await openSandbox(adapter, log);
+		const { id, optionalClis } = await openSandbox(adapter, log, ctx.cwd);
 		if (record) this.notice = lostStateNotice(record);
-		this.appendEntry?.(RECORD_TYPE, { adapter: this.adapterName, sandboxId: id } satisfies SandboxRecord);
-		return { adapter, id };
+		this.appendEntry?.(RECORD_TYPE, { adapter: this.adapterName, sandboxId: id, optionalClis } satisfies SandboxRecord);
+		return { adapter, id, optionalClis };
 	}
 
 	/** A child never creates a Sandbox: it uses the root's (from this process, else from its session file) or none. */
@@ -95,7 +102,7 @@ export class SandboxConnection {
 		const record = childFile && sandboxRecordInFile(`${dirname(dirname(childFile))}.jsonl`, parentId);
 		const adapter = record ? this.adapters[record.adapter] : undefined;
 		if (!record || !adapter) throw new Error(`parent session ${parentId} has no Sandbox in this process or its session file`);
-		return { adapter, id: record.sandboxId };
+		return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 	}
 
 	/** The notice for the agent's next run, given once. */

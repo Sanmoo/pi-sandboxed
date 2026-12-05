@@ -127,3 +127,11 @@ test("pi-sbx prune skips an adapter that is not available", () => {
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /docker: skipped \(.*Cannot connect to the Docker daemon/);
 });
+
+test("--rebuild reaches the extension as PI_SBX_REBUILD=1 and is not passed to pi", () => {
+	const r = runPiSbx(["-c", "--rebuild", "hi"]);
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(r.pi?.argv, ["-c", "hi"]);
+	assert.equal(r.pi?.env.PI_SBX_REBUILD, "1");
+	assert.equal(runPiSbx([]).pi?.env.PI_SBX_REBUILD, undefined);
+});

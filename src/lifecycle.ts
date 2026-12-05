@@ -9,6 +9,8 @@ export const RECORD_TYPE = "pi-sbx-sandbox";
 export interface SandboxRecord {
 	adapter: string;
 	sandboxId: string;
+	/** From the Contract check at creation, so a reattach needs no new check. */
+	optionalClis?: string[];
 }
 
 interface Entry {

@@ -19,14 +19,17 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
 const valueFlags = ["--adapter"];
+/** pi-sbx's own flags without a value (set to "1" in `flags`). */
+const booleanFlags = ["--rebuild"];
 
-/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`) from the arguments passed to `pi` unchanged. */
+/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`, `--rebuild`) from the arguments passed to `pi` unchanged. */
 function parseArgs(args: string[]): { flags: Record<string, string>; rest: string[] } {
 	const flags: Record<string, string> = {};
 	const rest: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const [name, inline] = args[i].split(/=(.*)/s);
-		if (!valueFlags.includes(name)) rest.push(args[i]);
+		if (booleanFlags.includes(args[i])) flags[args[i]] = "1";
+		else if (!valueFlags.includes(name)) rest.push(args[i]);
 		else if (inline !== undefined) flags[name] = inline;
 		else if (i + 1 < args.length) flags[name] = args[++i];
 		else throw new Error(`${name} needs a value`);
@@ -49,6 +52,8 @@ export async function main(args: string[]): Promise<number> {
 		...process.env,
 		PI_SBX: "1",
 		PI_SBX_ADAPTER: adapter,
+		// The extension, not the launcher, builds the image.
+		PI_SBX_REBUILD: flags["--rebuild"],
 		// Sandbox sessions live apart from ordinary ones, so plain `pi -c` never reopens one.
 		PI_CODING_AGENT_SESSION_DIR: join(agentDir, "sbx-sessions"),
 	};
