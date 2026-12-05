@@ -14,7 +14,7 @@ export interface TempDirAdapter extends SandboxAdapter {
 	readonly root: string;
 	/** Host path of `path` inside Sandbox `id`. */
 	hostPath(id: string, path: string): string;
-	/** Images "built" by ensureImage, in call order. */
+	/** Images "built" by ensureImage, in call order (a rebuild appears again). */
 	readonly images: string[];
 }
 
@@ -42,9 +42,9 @@ export function createTempDirAdapter(name = "double"): TempDirAdapter {
 		root,
 		hostPath,
 		images,
-		async ensureImage(_environment, key, log) {
+		async ensureImage(_environment, key, log, { rebuild = false } = {}) {
 			const image = `${name}:${key}`;
-			if (!images.includes(image)) {
+			if (rebuild || !images.includes(image)) {
 				log(`building ${image}`);
 				images.push(image);
 			}

@@ -26,9 +26,11 @@ export interface DockerAdapterOptions {
 	name?: string;
 	/** Extra labels on everything created; `list()` only returns containers carrying all of them (tests use this). */
 	labels?: Record<string, string>;
+	/** Tools the adapter needs in every Sandbox on top of the base Contract (docker-dind: `["dockerd"]`). */
+	contract?: string[];
 }
 
-export function createDockerAdapter({ name = "docker", labels = {} }: DockerAdapterOptions = {}): SandboxAdapter {
+export function createDockerAdapter({ name = "docker", labels = {}, contract = [] }: DockerAdapterOptions = {}): SandboxAdapter {
 	const allLabels = { [ADAPTER_LABEL]: name, ...labels };
 	const labelArgs = Object.entries(allLabels).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
 	const labelFilters = Object.entries(allLabels).flatMap(([k, v]) => ["--filter", `label=${k}=${v}`]);
@@ -41,13 +43,16 @@ export function createDockerAdapter({ name = "docker", labels = {} }: DockerAdap
 
 	return {
 		name,
+		contract,
 
-		async ensureImage(environment, key, log) {
+		async ensureImage(environment, key, log, { rebuild = false } = {}) {
 			const image = `${IMAGE_REPOSITORY}:${key}`;
-			const exists = await docker(["image", "inspect", image]).then(() => true, () => false);
+			const exists = !rebuild && (await docker(["image", "inspect", image]).then(() => true, () => false));
 			if (exists) return image;
-			log(`building ${image} from ${environment.dir}`);
-			const build = spawn("docker", ["build", "--progress=plain", ...labelArgs, "-t", image, environment.dir], {
+			log(`building ${image} from ${environment.dir}${rebuild ? " (rebuild)" : ""}`);
+			// A rebuild pulls the base image again and reruns every step, so a newer image behind a tag is picked up.
+			const fresh = rebuild ? ["--pull", "--no-cache"] : [];
+			const build = spawn("docker", ["build", "--progress=plain", ...fresh, ...labelArgs, "-t", image, environment.dir], {
 				stdio: ["ignore", "pipe", "pipe"],
 			});
 			const tail: string[] = [];

@@ -26,8 +26,18 @@ export interface ExecOptions {
 
 export interface SandboxAdapter {
 	readonly name: string;
-	/** Ensures the image (or snapshot) for an Environment key exists, building it if missing; returns its reference. */
-	ensureImage(environment: SandboxEnvironment, key: string, log: (line: string) => void): Promise<string>;
+	/** Tools this adapter needs in every Sandbox on top of the base Contract (e.g. `dockerd`). */
+	readonly contract?: readonly string[];
+	/**
+	 * Ensures the image (or snapshot) for an Environment key exists, building it if missing (or always, with
+	 * `rebuild`, picking up a newer base image); returns its reference.
+	 */
+	ensureImage(
+		environment: SandboxEnvironment,
+		key: string,
+		log: (line: string) => void,
+		options?: { rebuild?: boolean },
+	): Promise<string>;
 	/** Creates and starts a Sandbox from an image; returns its id. */
 	create(image: string): Promise<string>;
 	stop(id: string): Promise<void>;
