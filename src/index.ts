@@ -5,6 +5,7 @@ import { createDockerAdapter } from "./adapters/docker.ts";
 import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { syncCommits } from "./sync.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
 import { sandboxGrepTool } from "./tools/grep.ts";
@@ -36,6 +37,7 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			const notice = sandbox.takeNotice();
 			return notice ? { message: { customType: "pi-sbx", content: notice, display: true } } : undefined;
 		});
+		pi.on("turn_end", (_event, ctx) => (sandbox.ownsSandbox ? syncCommits(sandbox, ctx) : undefined));
 		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
 		pi.on("user_bash", (_event, ctx) => {
