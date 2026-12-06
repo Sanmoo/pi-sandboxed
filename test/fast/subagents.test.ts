@@ -115,7 +115,7 @@ test("a subagent reads the skills the root copied into the Sandbox, without send
 		async (h) => {
 			const results = await runChildren(h, { A: [`cat ${join(skill, "SKILL.md")}`] });
 			assert.match(results.A![0]!.text, /# plain/);
-			assert.deepEqual(sends, [skills], "only the root sent the skill");
+			assert.deepEqual(sends, ["/"], "only the root sent the skill");
 		},
 		{ HOME: home },
 	);

@@ -2,7 +2,7 @@
 // and `bash` run in the Sandbox, so each skill's directory is copied there at the same absolute path.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { basename, dirname } from "node:path";
+import { relative } from "node:path";
 import type { ExtensionContext, Skill } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import type { SandboxConnection } from "./sandbox.ts";
@@ -18,34 +18,37 @@ const mirrors = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxe
 	Promise<void>
 >;
 
-/** Copies `baseDir` from the host (symlinks dereferenced) to the same path in the Sandbox. */
-async function send(adapter: SandboxAdapter, id: string, baseDir: string) {
-	const tar = spawn("tar", ["-c", "-h", "-C", dirname(baseDir), "-f", "-", basename(baseDir)], { stdio: ["ignore", "pipe", "pipe"] });
+/** Copies `baseDirs` from the host (symlinks dereferenced) to the same paths in the Sandbox, as one archive. */
+async function send(adapter: SandboxAdapter, id: string, baseDirs: string[]) {
+	const paths = baseDirs.map((dir) => relative("/", dir));
+	const tar = spawn("tar", ["-c", "-h", "-C", "/", "-f", "-", "--", ...paths], { stdio: ["ignore", "pipe", "pipe"] });
 	let stderr = "";
 	tar.stderr.on("data", (d: Buffer) => (stderr += d));
 	const exited = once(tar, "close");
 	exited.catch(() => {}); // awaited below unless the send fails first
-	await adapter.send(id, tar.stdout, dirname(baseDir));
+	await adapter.send(id, tar.stdout, "/");
 	const [code] = await exited;
 	if (code !== 0) throw new Error(`tar on the host failed: ${stderr.trim()}`);
 }
 
-/** Mirrors the skills not yet in the session's Sandbox; failures are warned about, never thrown. */
+/**
+ * Mirrors the skills not yet in the session's Sandbox in a single send: Daytona's toolbox corrupted uploads sent
+ * many at once. Failures are warned about, never thrown.
+ */
 export async function mirrorSkills(sandbox: SandboxConnection, ctx: ExtensionContext, skills: Skill[]): Promise<void> {
-	const baseDirs = new Set(skills.map((skill) => skill.baseDir));
-	if (!baseDirs.size) return;
-	await sandbox.attempt((adapter, id) =>
-		Promise.all(
-			[...baseDirs].map((baseDir) => {
-				const key = `${id}\0${baseDir}`;
-				if (!mirrors.has(key)) {
-					const mirror = send(adapter, id, baseDir).catch((error) =>
-						setupLog(ctx)(`pi-sbx · skills: could not copy ${baseDir} into the Sandbox: ${error instanceof Error ? error.message : error}`, "warning"),
-					);
-					mirrors.set(key, mirror);
-				}
-				return mirrors.get(key);
-			}),
-		),
-	);
+	const baseDirs = [...new Set(skills.map((skill) => skill.baseDir))];
+	if (!baseDirs.length) return;
+	await sandbox.attempt((adapter, id) => {
+		const missing = baseDirs.filter((baseDir) => !mirrors.has(`${id}\0${baseDir}`));
+		if (missing.length) {
+			const mirror = send(adapter, id, missing).catch((error) =>
+				setupLog(ctx)(
+					`pi-sbx · skills: could not copy ${missing.join(", ")} into the Sandbox: ${error instanceof Error ? error.message : error}`,
+					"warning",
+				),
+			);
+			for (const baseDir of missing) mirrors.set(`${id}\0${baseDir}`, mirror);
+		}
+		return Promise.all(baseDirs.map((baseDir) => mirrors.get(`${id}\0${baseDir}`)));
+	});
 }
