@@ -144,8 +144,9 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 			faux.setResponses([
 				fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" }),
 				((context) => {
-					const last = context.messages.at(-1);
-					if (last?.role === "toolResult") {
+					// Messages steered in by an extension may follow the tool result.
+					const last = context.messages.findLast((m) => m.role === "toolResult");
+					if (last) {
 						const text = last.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 						result = { text, isError: last.isError };
 					}

@@ -78,6 +78,11 @@ export interface SandboxAdapter {
 	 * credentials may not read it. Adapters that do not charge omit it.
 	 */
 	costEstimate?(id: string): Promise<number | undefined>;
+	/**
+	 * When the Sandbox ends on its own whatever its use (a cap on its life); undefined when it has no such end yet.
+	 * Adapters whose Sandboxes live until destroyed omit it.
+	 */
+	endsAt?(id: string): Promise<Date | undefined>;
 	/** Sandboxes this adapter created. */
 	list(): Promise<SandboxInfo[]>;
 }

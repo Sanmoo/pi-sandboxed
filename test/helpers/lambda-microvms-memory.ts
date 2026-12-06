@@ -38,6 +38,8 @@ export interface MemoryVm {
 	runnerToken?: string;
 	/** Proxy auth tokens created for it. */
 	proxyTokens: Set<string>;
+	startedAt: Date;
+	maximumDurationInSeconds?: number;
 }
 
 export function lambdaMicrovmsMemoryDouble() {
@@ -45,6 +47,8 @@ export function lambdaMicrovmsMemoryDouble() {
 	const images = new Map<string, MemoryImage>();
 	const vms = new Map<string, MemoryVm>();
 	const calls: [method: string, input: unknown][] = [];
+	/** Tests replace these to script the service. */
+	const hooks = { startedAt: () => new Date() };
 	let next = 0;
 
 	const image = (identifier: string) => {
@@ -87,7 +91,7 @@ export function lambdaMicrovmsMemoryDouble() {
 			image(imageIdentifier!);
 			return { state: "SUCCESSFUL" };
 		},
-		async runMicrovm({ imageIdentifier, runHookPayload }) {
+		async runMicrovm({ imageIdentifier, runHookPayload, maximumDurationInSeconds }) {
 			const { imageArn, versions } = image(imageIdentifier!);
 			if (!versions.length) throw Object.assign(new Error(`image ${imageIdentifier} has no active version`), { name: "ValidationException" });
 			const id = `microvm-${++next}`;
@@ -95,12 +99,12 @@ export function lambdaMicrovmsMemoryDouble() {
 			// The adapter's layer creates the workspace in the image.
 			mkdirSync(join(root, "workspace"));
 			const runnerToken = JSON.parse(runHookPayload ?? "{}").token;
-			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, runnerToken, proxyTokens: new Set() });
+			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, runnerToken, proxyTokens: new Set(), startedAt: hooks.startedAt(), maximumDurationInSeconds });
 			return { microvmId: id };
 		},
 		async getMicrovm({ microvmIdentifier }) {
-			const { id, state, endpoint } = vm(microvmIdentifier!);
-			return { microvmId: id, state, endpoint };
+			const { id, state, endpoint, startedAt, maximumDurationInSeconds } = vm(microvmIdentifier!);
+			return { microvmId: id, state, endpoint, startedAt, maximumDurationInSeconds };
 		},
 		async createMicrovmAuthToken({ microvmIdentifier }) {
 			const { proxyTokens } = vm(microvmIdentifier!);
@@ -175,7 +179,7 @@ export function lambdaMicrovmsMemoryDouble() {
 		}
 	}) as typeof globalThis.fetch;
 
-	return { clients, fetch, objects, images, vms, calls, hostPath };
+	return { clients, fetch, objects, images, vms, calls, hooks, hostPath };
 }
 
 /** Runs the command like the runner: bash in its own process group, answering output frames then the exit code. */

@@ -26,7 +26,12 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			adapter: process.env.PI_SBX_ADAPTER || undefined,
 			recreate: process.env.PI_SBX_RECREATE === "1",
 		};
-		const sandbox = new SandboxConnection(request, adapters, (type, data) => pi.appendEntry(type, data));
+		const sandbox = new SandboxConnection(
+			request,
+			adapters,
+			(type, data) => pi.appendEntry(type, data),
+			(content) => pi.sendMessage({ customType: "pi-sbx", content, display: true }),
+		);
 		pi.registerTool(sandboxBashTool(sandbox));
 		pi.registerTool(sandboxReadTool(sandbox));
 		pi.registerTool(sandboxWriteTool(sandbox));

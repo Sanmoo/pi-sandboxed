@@ -68,7 +68,7 @@ export interface MicrovmsClient {
 	updateMicrovmImage(input: UpdateMicrovmImageRequest): Promise<{ imageArn?: string; imageVersion?: string }>;
 	getMicrovmImageVersion(input: GetMicrovmImageVersionInput): Promise<{ state?: string; stateReason?: string }>;
 	runMicrovm(input: RunMicrovmRequest): Promise<{ microvmId?: string }>;
-	getMicrovm(input: GetMicrovmRequest): Promise<{ state?: string; endpoint?: string }>;
+	getMicrovm(input: GetMicrovmRequest): Promise<{ state?: string; endpoint?: string; startedAt?: Date; maximumDurationInSeconds?: number }>;
 	createMicrovmAuthToken(input: CreateMicrovmAuthTokenRequest): Promise<{ authToken?: Record<string, string> }>;
 	suspendMicrovm(input: SuspendMicrovmRequest): Promise<unknown>;
 	resumeMicrovm(input: ResumeMicrovmRequest): Promise<unknown>;
@@ -338,6 +338,12 @@ export function createLambdaMicrovmAdapter({
 				body.destroy();
 				throw error;
 			});
+		},
+
+		async endsAt(id) {
+			// The service has no uptime figure: the cap counts from the start, suspended time included.
+			const { startedAt, maximumDurationInSeconds = MAXIMUM_DURATION_SECONDS } = await (await microvms()).getMicrovm({ microvmIdentifier: id });
+			return startedAt && new Date(new Date(startedAt).getTime() + maximumDurationInSeconds * 1000);
 		},
 
 		async receive(id, source) {
