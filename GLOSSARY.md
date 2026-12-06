@@ -29,7 +29,7 @@ The identity of a built image: a canonical hash of the Sandbox environment (sort
 _Avoid_: image tag, cache key
 
 **Contract**:
-The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`, `tar`, `find`, `grep`, and `dockerd` where the adapter needs it).
+The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`, `tar`, `find`, `grep`, plus what the adapter needs, such as `dockerd` or `python3`).
 _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contract"
 
 **Idle stop**:
