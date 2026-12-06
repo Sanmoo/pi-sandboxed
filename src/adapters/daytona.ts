@@ -5,7 +5,7 @@
 // Portions derived from @daytona/pi (https://github.com/daytona/integrations), Copyright Daytona Platforms Inc.
 // SPDX-License-Identifier: Apache-2.0. Modified for pi-sandboxed; see NOTICE.
 import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -384,13 +384,17 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		},
 
 		async send(id, tar, destination) {
-			const sandbox = await running(id);
-			const archive = `/tmp/pi-sbx-send-${randomUUID()}.tar`;
-			const dir = await mkdtemp(join(tmpdir(), "pi-sbx-daytona-send-"));
+			// Read before any await: Node discards the unread stdout of a child that exits (a host tar whose archive fits
+			// in the pipe), so a small upload arrived empty. Written to the end of the stream, even past tar's
+			// end-of-archive marker.
+			const dir = mkdtempSync(join(tmpdir(), "pi-sbx-daytona-send-"));
 			const local = join(dir, "send.tar");
+			const written = pipeline(tar, createWriteStream(local));
+			written.catch(() => {}); // awaited below unless the lookup fails first
+			const archive = `/tmp/pi-sbx-send-${randomUUID()}.tar`;
 			try {
-				// Written to the end of the stream, even past tar's end-of-archive marker.
-				await pipeline(tar, createWriteStream(local));
+				const sandbox = await running(id);
+				await written;
 				// The toolbox has stored an empty archive for an upload sent while many run at once (the skills mirrored at
 				// startup): the bytes that landed are compared, and an upload that lost them is sent again.
 				const size = (await stat(local)).size;
@@ -400,10 +404,10 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 					if (landed === size) break;
 					if (attempt === UPLOAD_ATTEMPTS) throw new Error(`${archive} kept ${landed ?? "no bytes"} of ${size}`);
 				}
+				await check(sandbox, 'mkdir -p "$1" && tar -x -C "$1" -f "$2"; s=$?; rm -f "$2"; exit $s', [destination, archive], "tar -x");
 			} finally {
 				await rm(dir, { recursive: true, force: true });
 			}
-			await check(sandbox, 'mkdir -p "$1" && tar -x -C "$1" -f "$2"; s=$?; rm -f "$2"; exit $s', [destination, archive], "tar -x");
 		},
 
 		async receive(id, source) {
