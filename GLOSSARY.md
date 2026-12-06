@@ -9,7 +9,7 @@ The isolated environment where the tools of a sandbox-mode session (and of its c
 _Avoid_: container, VM, box
 
 **Sandbox adapter**:
-The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`); every one implements the same interface (`src/adapter.ts`).
+The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`); every one implements the same interface (`src/adapter.ts`).
 _Avoid_: backend, provider, driver
 
 **Sandbox environment**:

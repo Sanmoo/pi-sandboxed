@@ -45,13 +45,6 @@ export function readConfig(): Config {
 	}
 }
 
-/** The user config's `lambdaMicrovm` block; without it the adapter cannot run, and the error names the setup command. */
-export function lambdaMicrovmConfig(): LambdaMicrovmConfig {
-	const config = readConfig().lambdaMicrovm;
-	if (!config) throw new Error(`the lambda-microvm adapter is not set up (no "lambdaMicrovm" in ${join(configDir(), "config.json")}): run pi-sbx lambda-microvm-setup`);
-	return config;
-}
-
 /** Why a config's `carry` or `postCopy` has the wrong type (user or project config), undefined when both are fine. */
 export function carryPostCopyError({ carry, postCopy }: { carry?: unknown; postCopy?: unknown }): string | undefined {
 	if (carry !== undefined && !(Array.isArray(carry) && carry.every((path) => typeof path === "string"))) return `"carry" must be a list of paths`;

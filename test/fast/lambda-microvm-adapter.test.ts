@@ -1,5 +1,5 @@
 // The lambda-microvm adapter over a double of the AWS SDK clients in which a "MicroVM" is the real runner started as a
-// local process (no Docker needed): exec, abort, send/receive and the runner's auth go through the real runner, the
+// local process (no Docker needed): exec, abort and send/receive go through the real runner, the
 // image build through a fake S3 bucket.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
@@ -23,9 +23,6 @@ import {
 import type { LambdaMicrovmConfig } from "../../src/config.ts";
 import { lateTrailingStream } from "../helpers/adapter-conformance.ts";
 import { tempDir } from "../helpers/temp.ts";
-
-// The runner token file lives in the config dir: never the user's own.
-process.env.PI_SBX_CONFIG_DIR = tempDir("config");
 
 const CONFIG: LambdaMicrovmConfig = {
 	region: "us-east-1",
@@ -68,7 +65,7 @@ after(() => runners.forEach(kill));
 
 /**
  * The SDK double. A build records the zip the "S3" bucket holds at that moment and fails when `buildFails` is set; a
- * MicroVM is the runner as a local process, given the run hook payload as the service does.
+ * MicroVM is the runner as a local process, whose run hook is called as the service does.
  */
 function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 	const objects = new Map<string, Buffer>();
@@ -141,23 +138,18 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 			async runMicrovm(input) {
 				runs.push(input);
 				const [port, hooksPort] = [await freePort(), await freePort()];
-				const state = tempDir("runner-state");
 				const runner = spawn("python3", ["-I", RUNNER_SOURCE], {
 					env: {
 						PATH: process.env.PATH,
 						PI_SBX_RUNNER_PORT: String(port),
 						PI_SBX_RUNNER_HOOKS_PORT: String(hooksPort),
-						PI_SBX_RUNNER_STATE: state,
 					},
 					stdio: ["ignore", "inherit", "inherit"],
 					detached: true,
 				});
 				runners.push(runner);
 				for (let i = 0; ; i++) {
-					const hook = await fetch(`http://127.0.0.1:${hooksPort}/aws/lambda-microvms/runtime/v1/run`, {
-						method: "POST",
-						body: input.runHookPayload,
-					}).catch((error) => (i < 100 ? undefined : Promise.reject(error)));
+					const hook = await fetch(`http://127.0.0.1:${hooksPort}/aws/lambda-microvms/runtime/v1/run`, { method: "POST" }).catch((error) => (i < 100 ? undefined : Promise.reject(error)));
 					if (hook?.ok) break;
 					await new Promise((resolve) => setTimeout(resolve, 50));
 				}
@@ -283,19 +275,6 @@ test("send extracts a tar into a directory and receive returns a path under its 
 		adapter.send(id, Readable.from([Buffer.from("not a tar archive")]), `${cwd}/bad`),
 		/tar -x exited/,
 	);
-});
-
-test("the runner refuses requests without the run hook's token, and keeps the first token it was given", async () => {
-	const { double, id } = await sandbox();
-	const { endpoint, hooks } = double.vms.get(id)!;
-	assert.equal((await fetch(`${endpoint}/health`)).status, 401);
-	await fetch(`${hooks}/aws/lambda-microvms/runtime/v1/run`, { method: "POST", body: JSON.stringify({ token: "other" }) });
-	assert.equal((await fetch(`${endpoint}/health`, { headers: { Authorization: "Bearer other" } })).status, 401);
-	assert.equal((await fetch(`${endpoint}/health`, { headers: { Authorization: "Bearer wrong" } })).status, 401);
-	const exec = await fetch(`${endpoint}/exec`, { method: "POST", body: JSON.stringify({ command: "touch /tmp/x", cwd: "/" }) });
-	assert.equal(exec.status, 401);
-	const token = readFileSync(join(process.env.PI_SBX_CONFIG_DIR!, "lambda-microvm-runner-token"), "utf8");
-	assert.equal((await fetch(`${endpoint}/health`, { headers: { Authorization: `Bearer ${token}` } })).status, 200);
 });
 
 /** Every entry of a zip archive with its content and Unix mode, read by Python's zipfile (an independent reader). */

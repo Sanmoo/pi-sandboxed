@@ -1,9 +1,10 @@
 // The `lambda-microvm` Sandbox adapter: a Sandbox is an AWS Lambda MicroVM (ADR-0008) built from the Sandbox
 // environment plus the adapter's layer, which makes the Python runner (ADR-0009) its ENTRYPOINT. Every exec, send and
-// receive is a request to that runner through the MicroVM's endpoint. AWS credentials come from the SDK's default chain
-// on the host and never enter the Sandbox.
-import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+// receive is a request to that runner through the MicroVM's endpoint, which authenticates it by its
+// CreateMicrovmAuthToken token (spec #35): the runner trusts what the endpoint lets through. AWS credentials come from
+// the SDK's default chain on the host and never enter the Sandbox.
+import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
@@ -25,8 +26,8 @@ import type {
 import type { GetProductsRequest, GetProductsResponse } from "@aws-sdk/client-pricing";
 import type { DeleteObjectRequest, PutObjectCommandInput } from "@aws-sdk/client-s3";
 import { CostEstimateNotPermittedError, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
-import { configDir, type LambdaMicrovmConfig, lambdaMicrovmConfig } from "../config.ts";
-import { WORKSPACE } from "../sandbox.ts";
+import { configDir, type LambdaMicrovmConfig, readConfig } from "../config.ts";
+import { DEFAULT_IDLE_STOP_MINUTES, WORKSPACE } from "../sandbox.ts";
 import { zip } from "../zip.ts";
 import { ADAPTER_LABEL } from "./docker.ts";
 
@@ -43,8 +44,6 @@ const RUNNER_DIR = ".pi-sbx-runner";
 const RUNNER_PATH = `/${RUNNER_DIR}/runner.py`;
 /** The service's cap on a MicroVM's life; it counts suspended time too (ADR-0008). */
 const MAXIMUM_DURATION_SECONDS = 8 * 60 * 60;
-/** Idle stop when the profile resolution gives no `idleStopMinutes`. */
-const DEFAULT_IDLE_STOP_MINUTES = 10;
 /** How long a suspended MicroVM is kept before the service terminates it: as long as it may live anyway. */
 const SUSPENDED_DURATION_SECONDS = MAXIMUM_DURATION_SECONDS;
 /** The service's managed base image the build runs on; the spike used it on both architectures. */
@@ -115,17 +114,11 @@ export interface LambdaMicrovmAdapterOptions {
 	fetch?: typeof globalThis.fetch;
 }
 
-/** Where the runner token lives: one per host, given to each MicroVM by the run hook and sent on every request. */
-export const runnerTokenFile = () => join(configDir(), "lambda-microvm-runner-token");
-
-/** The host's runner token, created (owner-only) on first use. */
-function runnerToken(): string {
-	const file = runnerTokenFile();
-	if (!existsSync(file)) {
-		mkdirSync(configDir(), { recursive: true });
-		writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
-	}
-	return readFileSync(file, "utf8").trim();
+/** The user config's `lambdaMicrovm` block; without it the adapter cannot run, and the error names the setup command. */
+export function lambdaMicrovmConfig(): LambdaMicrovmConfig {
+	const config = readConfig().lambdaMicrovm;
+	if (!config) throw new Error(`the lambda-microvm adapter is not set up (no "lambdaMicrovm" in ${join(configDir(), "config.json")}): run pi-sbx lambda-microvm-setup`);
+	return config;
 }
 
 /**
@@ -236,6 +229,7 @@ export function createLambdaMicrovmAdapter({
 	let prices: Promise<number[]> | undefined;
 	const listPrices = () => {
 		const arm = config().architecture === "x86_64" ? "" : "-ARM";
+		// The `group` names of the AWSLambda offer file (checked against its us-east-1 edition, 2026-12).
 		const groups = [`vCPU-Second${arm}`, `Memory-GB-Second${arm}`, "Snapshot-Read-GB", "Snapshot-Write-GB"];
 		return (prices ??= Promise.all(groups.map((group) => listPrice(`AWS-Lambda-MicroVM-${group}`))).catch((error) => {
 			prices = undefined;
@@ -257,7 +251,7 @@ export function createLambdaMicrovmAdapter({
 		// shortcut: which part of the request selects port 8080 on the endpoint was not recorded by spike #60; a plain
 		// https://<endpoint> is assumed (doubles give a full http:// URL). Verify on first real use.
 		const base = /^https?:\/\//.test(endpoint) ? endpoint : `https://${endpoint}`;
-		return { base, headers: { ...authToken, Authorization: `Bearer ${runnerToken()}` }, renewAt: Date.now() + TOKEN_REFRESH_MS };
+		return { base, headers: authToken, renewAt: Date.now() + TOKEN_REFRESH_MS };
 	};
 	const connection = async (id: string) => {
 		const cached = await connections.get(id)?.catch(() => undefined);
@@ -288,7 +282,8 @@ export function createLambdaMicrovmAdapter({
 			const name = `${imagePrefix}${key}`;
 			let existing: { imageArn?: string; latestActiveImageVersion?: string } | undefined;
 			for await (const image of ownImages(name)) if (image.name === name) existing = image;
-			// shortcut: an image another session is still building is built again (a new version) instead of awaited.
+			// shortcut: an image another session is still building is built again (a new version) instead of awaited; poll its
+			// in-progress version instead if concurrent first sessions on one Environment key become common.
 			if (existing?.latestActiveImageVersion && !rebuild) return name;
 
 			log(`building image ${name} from ${environment.dir}${rebuild ? " (rebuild)" : ""}`);
@@ -338,8 +333,6 @@ export function createLambdaMicrovmAdapter({
 					// A suspended Sandbox is resumed by the session, not by a request: a stopped Sandbox cannot run commands.
 					autoResumeEnabled: false,
 				},
-				// The run hook hands the runner the token every request carries.
-				runHookPayload: JSON.stringify({ token: runnerToken() }),
 			});
 			if (!microvmId) throw new Error("RunMicrovm returned no MicroVM id");
 			return microvmId;

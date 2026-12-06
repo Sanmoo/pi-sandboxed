@@ -84,8 +84,8 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 			? [`.pi-sbx/config.json sets "lambdaMicrovm", which is ignored: the lambda-microvm adapter reads it only from your user config (pi-sbx lambda-microvm-setup)`]
 			: undefined;
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile.
-	if (request.adapter !== undefined) return { ...completeProfile({ adapterName: request.adapter, environment, carry, postCopy, adapters, dir }), warnings };
-	return { ...completeProfile({ name, adapterName: profile.adapter, environment, idleStopMinutes: profile.idleStopMinutes, carry, postCopy, adapters, dir }), warnings };
+	const choice = request.adapter !== undefined ? { adapterName: request.adapter } : { name, adapterName: profile.adapter, idleStopMinutes: profile.idleStopMinutes };
+	return { ...completeProfile({ ...choice, environment, carry, postCopy, adapters, dir }), warnings };
 }
 
 interface ProfileChoice {

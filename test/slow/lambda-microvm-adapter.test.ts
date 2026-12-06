@@ -12,9 +12,6 @@ import { sandboxAdapterConformance } from "../helpers/adapter-conformance.ts";
 import { lambdaMicrovmsDockerDouble } from "../helpers/lambda-microvms-docker.ts";
 import { tempDir } from "../helpers/temp.ts";
 
-// The runner token file lives in the config dir: never the user's own.
-process.env.PI_SBX_CONFIG_DIR = tempDir("config");
-
 const CONFIG: LambdaMicrovmConfig = {
 	region: "us-east-1",
 	bucket: "pi-sbx-000000000000-us-east-1",
@@ -65,4 +62,26 @@ test("lambda-microvm: the built-in environment meets the Contract and the runner
 	await run("grep -s '^State:.*Z' /proc/[0-9]*/status; cat /proc/1/cmdline | tr '\\0' ' '");
 	assert.match(out, /^python3 \/\.pi-sbx-runner\/runner\.py $/);
 	await adapter.destroy(id);
+});
+
+test("lambda-microvm: a Dockerfile ending in a non-root USER with its own ENTRYPOINT and CMD still runs the runner, and exec runs as root", async () => {
+	const dir = tempDir("lm-env");
+	const builtin = readFileSync(join(BUILTIN_PYTHON_ENVIRONMENT.dir, "Dockerfile"), "utf8").trimEnd();
+	// Were the image's own ENTRYPOINT and CMD run, they would mark it and exit, and no runner would answer.
+	writeFileSync(
+		join(dir, "Dockerfile"),
+		`${builtin}\nRUN adduser -D app\nUSER app\nWORKDIR /home/app\nENTRYPOINT ["sh", "-c", "touch /tmp/own-entrypoint-ran; exit 3", "--"]\nCMD ["serve", "--port", "1234"]\n`,
+	);
+	const id = await adapter.create(await adapter.ensureImage({ dir }, environmentKey({ dir }, adapter.name), () => {}));
+	try {
+		let out = "";
+		const { exitCode } = await adapter.exec(id, "id -un; id -u; test -e /tmp/own-entrypoint-ran && echo own entrypoint ran; cat /proc/1/cmdline | tr '\\0' ' '", {
+			cwd: "/workspace",
+			onData: (d) => (out += d),
+		});
+		assert.equal(exitCode, 0, out);
+		assert.equal(out, "root\n0\npython3 /.pi-sbx-runner/runner.py ");
+	} finally {
+		await adapter.destroy(id);
+	}
 });

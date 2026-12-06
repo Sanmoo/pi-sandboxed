@@ -18,7 +18,8 @@ import { tempDir } from "./temp.ts";
 const ACCOUNT = "123456789012";
 const BASE_IMAGE_ARN = "arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1";
 
-const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { name: "ResourceNotFoundException" });
+/** The service's error for a missing image or MicroVM. */
+export const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { name: "ResourceNotFoundException" });
 
 export interface MemoryImage {
 	imageArn: string;
@@ -35,8 +36,6 @@ export interface MemoryVm {
 	root: string;
 	/** Without a scheme, as the service gives it. */
 	endpoint: string;
-	/** The runner token the run hook handed it. */
-	runnerToken?: string;
 	/** Proxy auth tokens created for it. */
 	proxyTokens: Set<string>;
 	startedAt: Date;
@@ -106,16 +105,15 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 			image(imageIdentifier!);
 			return { state: "SUCCESSFUL" };
 		},
-		async runMicrovm({ imageIdentifier, runHookPayload, maximumDurationInSeconds }) {
+		async runMicrovm({ imageIdentifier, maximumDurationInSeconds }) {
 			const { imageArn, versions } = image(imageIdentifier!);
 			if (!versions.length) throw Object.assign(new Error(`image ${imageIdentifier} has no active version`), { name: "ValidationException" });
 			const id = `microvm-${++next}`;
 			const root = tempDir("lm-microvm");
 			// The adapter's layer creates the workspace in the image.
 			mkdirSync(join(root, "workspace"));
-			const runnerToken = JSON.parse(runHookPayload ?? "{}").token;
 			const usage = { seconds: 0, since: Date.now(), starts: 1, suspends: 0 };
-			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, runnerToken, proxyTokens: new Set(), startedAt: hooks.startedAt(), maximumDurationInSeconds, usage });
+			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, proxyTokens: new Set(), startedAt: hooks.startedAt(), maximumDurationInSeconds, usage });
 			return { microvmId: id };
 		},
 		async getMicrovm({ microvmIdentifier }) {
@@ -192,7 +190,8 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 		const found = [...vms.values()].find((v) => url.host === v.endpoint);
 		if (!found || found.state !== "RUNNING") throw new TypeError(`fetch failed: ${url.host} is ${found?.state ?? "unknown"}`);
 		const headers = new Headers(init.headers);
-		if (!found.proxyTokens.has(headers.get("X-aws-proxy-auth") ?? "") || headers.get("Authorization") !== `Bearer ${found.runnerToken}`) {
+		// The service's endpoint lets through only requests carrying a token it issued for this MicroVM.
+		if (!found.proxyTokens.has(headers.get("X-aws-proxy-auth") ?? "")) {
 			return new Response("unauthorized\n", { status: 401 });
 		}
 		const path = (sandboxPath: string) => join(found.root, sandboxPath);

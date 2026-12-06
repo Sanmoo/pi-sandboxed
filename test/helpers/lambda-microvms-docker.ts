@@ -1,6 +1,6 @@
 // A double of the AWS clients the lambda-microvm adapter uses, backed by local Docker (Seam 2): the "build" takes the zip
 // uploaded to the fake S3 bucket and runs `docker build` on it, a "MicroVM" is a container whose PID 1 is the runner,
-// and its endpoint is the runner's published port. The run hook gets the run payload, as the service gives it.
+// and its endpoint is the runner's published port. Its run hook is called, as the service does.
 // Unlike the service, a suspend stops the container (files survive, processes do not).
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -11,10 +11,10 @@ import { join } from "node:path";
 import type { CreateMicrovmImageRequest, UpdateMicrovmImageRequest } from "@aws-sdk/client-lambda-microvms";
 import { HOOKS_PORT, type LambdaMicrovmClients, RUNNER_PORT } from "../../src/adapters/lambda-microvm.ts";
 import { TEST_LABEL } from "./docker.ts";
+import { notFound } from "./lambda-microvms-memory.ts";
 import { tempDir } from "./temp.ts";
 
 const BUILD_TAIL_LINES = 30;
-const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { name: "ResourceNotFoundException" });
 
 interface Vm {
 	id: string;
@@ -151,7 +151,7 @@ export function lambdaMicrovmsDockerDouble() {
 				if (!found) throw notFound(`image version ${imageVersion}`);
 				return { state: found.state, stateReason: found.stateReason };
 			},
-			async runMicrovm({ imageIdentifier, runHookPayload }) {
+			async runMicrovm({ imageIdentifier }) {
 				const target = image(imageIdentifier!);
 				const active = latestActive(target);
 				if (!active) throw Object.assign(new Error(`image ${imageIdentifier} has no active version`), { name: "ValidationException" });
@@ -163,7 +163,7 @@ export function lambdaMicrovmsDockerDouble() {
 					"-p", `127.0.0.1:${port}:${RUNNER_PORT}`, "-p", `127.0.0.1:${hooksPort}:${HOOKS_PORT}`,
 					active.dockerImage!,
 				]);
-				await answering(`http://127.0.0.1:${hooksPort}/aws/lambda-microvms/runtime/v1/run`, { method: "POST", body: runHookPayload });
+				await answering(`http://127.0.0.1:${hooksPort}/aws/lambda-microvms/runtime/v1/run`, { method: "POST" });
 				const id = `microvm-${randomUUID()}`;
 				vms.set(id, { id, container, imageArn: target.imageArn, state: "RUNNING", endpoint: `http://127.0.0.1:${port}` });
 				return { microvmId: id };

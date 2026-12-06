@@ -2,15 +2,14 @@
 # The lambda-microvm runner (ADR-0008, ADR-0009): the ENTRYPOINT, and PID 1, of every lambda-microvm Sandbox. Python 3
 # standard library only. The parent only reaps orphans and forwards signals; a forked child serves HTTP:
 #
-# - the API (PI_SBX_RUNNER_PORT, 8080), every request carrying `Authorization: Bearer <token>`:
+# - the API (PI_SBX_RUNNER_PORT, 8080), reached only through the MicroVM's endpoint, which lets through only requests
+#   carrying a CreateMicrovmAuthToken token (spec #35):
 #   GET /health; POST /exec {command, env, cwd} answering frames (one type byte, a 4-byte big-endian length, the
 #   payload): `o` output, then `x` the exit code as JSON (null when killed by a signal), closing the request kills the
 #   command's process group; POST /send?path=<dir> extracts the tar body there; GET /receive?path=<path> answers a tar
 #   holding the path under its basename; GET /usage answers what the hooks counted, `{seconds, starts, suspends}`.
-# - the MicroVM lifecycle hooks (PI_SBX_RUNNER_HOOKS_PORT, 9000): the run hook's payload `{"token": ...}` sets the token,
-#   kept on disk (PI_SBX_RUNNER_STATE) so a restarted runner still knows it. The run, suspend and resume hooks count the
-#   seconds the MicroVM runs (the Cost estimate; no AWS API gives it), its starts and its suspends.
-import hmac
+# - the MicroVM lifecycle hooks (PI_SBX_RUNNER_HOOKS_PORT, 9000): the run, suspend and resume hooks count the seconds
+#   the MicroVM runs (the Cost estimate; no AWS API gives it), its starts and its suspends.
 import json
 import os
 import select
@@ -27,28 +26,10 @@ from urllib.parse import parse_qs, urlsplit
 
 PORT = int(os.environ.pop("PI_SBX_RUNNER_PORT", "8080"))
 HOOKS_PORT = int(os.environ.pop("PI_SBX_RUNNER_HOOKS_PORT", "9000"))
-STATE = os.environ.pop("PI_SBX_RUNNER_STATE", "/var/lib/pi-sbx-runner")
-TOKEN_FILE = os.path.join(STATE, "token")
 HOOKS = "/aws/lambda-microvms/runtime/v1/"
 # Commands get the image's environment plus their own env, never the runner's settings above.
 BASE_ENV = dict(os.environ)
 CHUNK = 65536
-
-
-def read_token():
-    try:
-        with open(TOKEN_FILE) as f:
-            return f.read()
-    except FileNotFoundError:
-        return None
-
-
-def write_token(token):
-    os.makedirs(STATE, mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=STATE)
-    with os.fdopen(fd, "w") as f:
-        f.write(token)
-    os.replace(tmp, TOKEN_FILE)
 
 
 class Usage:
@@ -124,19 +105,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Api(Handler):
-    def authorized(self):
-        token = read_token()
-        given = self.headers.get("Authorization", "").encode()
-        if token and hmac.compare_digest(given, f"Bearer {token}".encode()):
-            return True
-        # The body was not read: the connection cannot carry another request.
-        self.close_connection = True
-        self.reply(401, "unauthorized\n")
-        return False
-
     def route(self, routes):
-        if not self.authorized():
-            return
         url = urlsplit(self.path)
         handler = routes.get(url.path)
         if not handler:
@@ -255,13 +224,9 @@ class Api(Handler):
 
 class Hooks(Handler):
     def do_POST(self):
-        body = b"".join(self.body())
+        for _ in self.body():
+            pass
         USAGE.hook(self.path[len(HOOKS):] if self.path.startswith(HOOKS) else "")
-        # Only the first run hook sets the token, so nothing can replace it later.
-        if self.path == HOOKS + "run" and read_token() is None:
-            token = json.loads(body or b"{}").get("token")
-            if token:
-                write_token(token)
         self.reply(200)
 
 
