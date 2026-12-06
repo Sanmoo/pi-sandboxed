@@ -14,6 +14,7 @@ export function contextBlock(adapterName: string, optionalClis: string[]): strin
 		`Your tools run inside an isolated Sandbox (adapter: ${adapterName}), not on the user's machine. The repository is checked out at ${WORKSPACE}.`,
 		`Optional CLIs available in the Sandbox: ${optionalClis.length ? optionalClis.join(", ") : "none"}.`,
 		"Commit your work with git as you go: only commits reach the user's repository; uncommitted changes stay in the Sandbox.",
+		"Remote-tracking refs are not copied: origin/* does not exist until you run `git fetch origin`, so run it before comparing against origin/*.",
 		existsSync(appendFile) ? readFileSync(appendFile, "utf8").trim() : "",
 	]
 		.filter(Boolean)

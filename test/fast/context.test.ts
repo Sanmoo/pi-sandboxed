@@ -49,7 +49,7 @@ async function systemPrompt(h: Seam1) {
 
 const APPENDED = "Always answer in haiku (from APPEND_SYSTEM.md).";
 
-test("sandbox mode: the context block names the Sandbox, adapter, detected optional CLIs, commit rule and APPEND_SYSTEM.md", async () => {
+test("sandbox mode: the context block names the Sandbox, adapter, detected optional CLIs, commit rule, fetch rule and APPEND_SYSTEM.md", async () => {
 	const adapter = createTempDirAdapter();
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
@@ -69,6 +69,7 @@ test("sandbox mode: the context block names the Sandbox, adapter, detected optio
 		assert.match(block, /optional CLIs[^\n]*: rg\.?$/im, "exactly the detected optional CLIs");
 		for (const cli of ["fd", "docker", "gh", "codegraph"]) assert.doesNotMatch(block, new RegExp(`\\b${cli}\\b`));
 		assert.match(block, /commit/i);
+		assert.match(block, /origin\/\*[^\n]*git fetch origin/, "remote-tracking refs are absent until a fetch");
 		assert.ok(block.includes(APPENDED), "APPEND_SYSTEM.md content");
 
 		const active = new Set(h.session.getActiveToolNames());
