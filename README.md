@@ -31,6 +31,10 @@ If setting up a new Sandbox fails (image build, Contract check, checkout copy), 
 
 After every turn, new commits in the Sandbox are fetched into your repository as `refs/sbx/<session>/<branch>`, which git resolves as `sbx/<session>/<branch>` (`git log sbx/<session>/<branch>`, `git cherry-pick sbx/<session>/<branch>`). They are never branches, so your checkout and branches are left alone. Credentials in your `origin` URL are not copied into the Sandbox.
 
+### GitHub credential
+
+Run `pi-sbx github-setup` in a checkout whose `origin` is on GitHub. It opens (and prints) GitHub's fine-grained token page prefilled with a name, 90-day expiry and the permissions the agent needs: contents, pull requests, actions and workflows write (push, PRs and reviews, rerunning jobs, pushing workflow files) and checks read (`gh pr checks`); metadata read is implied. GitHub cannot preselect the repository: under "Repository access" choose "Only select repositories" and pick yours. Paste the token (it is not shown); it is checked against the repository with requests that change nothing, and saved in `<config dir>/github/<owner>/<repo>` (owner-only) only when nothing is missing. Otherwise the message lists what is. `PI_SBX_GITHUB_API` overrides the API URL (tests use a local fake).
+
 ### Adapters
 
 - `docker`: an unprivileged container without the host's Docker socket.
