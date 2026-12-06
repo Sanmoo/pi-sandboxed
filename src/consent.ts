@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { configDir } from "./config.ts";
 import { repositoryRoot } from "./environment.ts";
-import type { ResolvedProfile } from "./profile.ts";
+import { isObject, type ResolvedProfile } from "./profile.ts";
 
 type Decisions = Record<string, Record<string, boolean>>;
 
@@ -59,9 +59,13 @@ export async function requireConsent(ctx: ExtensionContext, subject: string, wha
 
 function readDecisions(file: string): Decisions {
 	if (!existsSync(file)) return {};
+	let decisions: unknown;
 	try {
-		return JSON.parse(readFileSync(file, "utf8"));
+		decisions = JSON.parse(readFileSync(file, "utf8"));
 	} catch (error) {
 		throw new Error(`invalid consent file ${file}: ${(error as Error).message}`);
 	}
+	const valid = isObject(decisions) && Object.values(decisions).every((d) => isObject(d) && Object.values(d).every((v) => typeof v === "boolean"));
+	if (!valid) throw new Error(`invalid consent file ${file}: expected {"<repository>": {"<subject>": true or false}}`);
+	return decisions as Decisions;
 }

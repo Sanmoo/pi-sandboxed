@@ -33,7 +33,12 @@ function repository(defaultProfile: string): string {
 }
 
 /** Opens a sandbox-mode session in `cwd` with scripted `answers`, the shared user config dir `config` and `env`. */
-async function open(adapters: Adapters, cwd: string, config: string, options: { answers?: boolean[]; env?: Record<string, string>; ui?: boolean } = {}) {
+async function open(
+	adapters: Adapters,
+	cwd: string,
+	config: string,
+	options: { answers?: boolean[]; env?: Record<string, string>; ui?: boolean; sessionFile?: string } = {},
+) {
 	const failureFile = join(tempDir("failure"), "failure");
 	const h = await startSeam1({
 		extensions: [createExtension(adapters)],
@@ -41,10 +46,12 @@ async function open(adapters: Adapters, cwd: string, config: string, options: { 
 		cwd,
 		ui: options.ui,
 		answers: options.answers,
+		persist: true,
+		sessionFile: options.sessionFile,
 	});
 	await h.dispose();
 	const failure = existsSync(failureFile) ? readFileSync(failureFile, "utf8") : undefined;
-	return { prompts: h.ui.prompts, status: h.ui.statuses.get("pi-sbx"), shutdowns: h.shutdowns(), failure };
+	return { prompts: h.ui.prompts, status: h.ui.statuses.get("pi-sbx"), shutdowns: h.shutdowns(), failure, sessionFile: h.sessionFile! };
 }
 
 const created = async (adapters: Adapters) => (await Promise.all(Object.values(adapters).map((a) => a.list()))).flat();
@@ -104,4 +111,28 @@ test("without an interactive UI and no saved decision, the session does not open
 	const opened = await open(adapters, repository("remote"), config, { ui: false });
 	assert.match(opened.failure ?? "", /session does not open: .*daytona.*needs your consent: run pi-sbx interactively.*"adapter:daytona": true.*consent\.json/);
 	assert.deepEqual(await created(adapters), []);
+});
+
+test("resuming a session asks for the adapter again when no decision is saved, before reattaching", async () => {
+	const adapters = doubles();
+	const cwd = repository("dind");
+	const first = await open(adapters, cwd, tempDir("config"), { answers: [true] });
+	assert.equal(first.failure, undefined);
+	const [sandbox] = await adapters["docker-dind"].list();
+
+	const refused = await open(adapters, cwd, tempDir("config"), { answers: [false], sessionFile: first.sessionFile });
+	assert.equal(refused.prompts.length, 1);
+	assert.match(refused.prompts[0], /docker-dind/);
+	assert.match(refused.failure ?? "", /session does not open: .*refused.*docker-dind/);
+	assert.doesNotMatch(refused.status ?? "", /running/);
+	assert.deepEqual(await adapters["docker-dind"].list(), [sandbox], "nothing new is created");
+});
+
+test("a consent file that is not an object of objects is an invalid consent file, not a crash", async () => {
+	for (const content of ["null", "[]", '{"/repo": true}', '{"/repo": {"adapter:daytona": "yes"}}']) {
+		const config = tempDir("config");
+		writeFileSync(join(config, "consent.json"), content);
+		const opened = await open(doubles(), repository("remote"), config, { answers: [true] });
+		assert.match(opened.failure ?? "", /session does not open: invalid consent file .*consent\.json/, content);
+	}
 });

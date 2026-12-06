@@ -139,4 +139,4 @@ function readProjectConfig(file: string): ProjectConfig | undefined {
 }
 
 const isPositiveNumber = (value: unknown) => typeof value === "number" && value > 0 && Number.isFinite(value);
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
