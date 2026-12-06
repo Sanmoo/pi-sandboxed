@@ -52,7 +52,7 @@ Your other Pi extensions stay active on the host in sandbox mode, and some rewri
 
 If setting up a new Sandbox fails (image build, Contract check, checkout copy), the failing step and its cause are shown, the session does not open and `pi-sbx` exits non-zero. A Sandbox that becomes unreachable later (stopped, crashed) leaves the session open, but its tools refuse to run until you reopen it.
 
-The skills Pi loads are copied into the Sandbox at the same path (symlinks followed) before the agent runs, so the agent can read them and run their scripts there; with a remote adapter such as `daytona` they leave your machine.
+The skills Pi loads, and Pi's own documentation (`README.md`, `docs/`, `examples/`) when the system prompt points the agent at it, are copied into the Sandbox at the same paths (symlinks followed) before the agent runs, so the agent can read them and run their scripts there; with a remote adapter such as `daytona` they leave your machine.
 
 ### Commits made in the Sandbox
 
