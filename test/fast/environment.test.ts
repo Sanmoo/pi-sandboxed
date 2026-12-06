@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BUILTIN_DOCKERD_ENVIRONMENT, BUILTIN_ENVIRONMENT, environmentKey, findEnvironment } from "../../src/environment.ts";
+import { BUILTIN_DOCKERD_ENVIRONMENT, BUILTIN_ENVIRONMENT, environmentKey, fallbackEnvironment } from "../../src/environment.ts";
 import { tempDir } from "../helpers/temp.ts";
 
 function environmentDir(files: Record<string, string>) {
@@ -34,9 +34,8 @@ test("the built-in environment ships a Dockerfile", () => {
 });
 
 test("adapters needing dockerd get their own built-in environment, so they work on first use", () => {
-	const cwd = tempDir("no-env");
 	process.env.PI_SBX_CONFIG_DIR = tempDir("config"); // no user default environment
-	assert.deepEqual(findEnvironment(cwd), { environment: BUILTIN_ENVIRONMENT, source: "built-in" });
-	assert.deepEqual(findEnvironment(cwd, ["dockerd"]), { environment: BUILTIN_DOCKERD_ENVIRONMENT, source: "built-in" });
+	assert.deepEqual(fallbackEnvironment(), { environment: BUILTIN_ENVIRONMENT, source: "built-in" });
+	assert.deepEqual(fallbackEnvironment(["dockerd"]), { environment: BUILTIN_DOCKERD_ENVIRONMENT, source: "built-in" });
 	assert.match(readFileSync(join(BUILTIN_DOCKERD_ENVIRONMENT.dir, "Dockerfile"), "utf8"), /\bdocker\b/);
 });

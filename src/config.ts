@@ -9,7 +9,7 @@ export function configDir(): string {
 }
 
 export interface Config {
-	/** Default Sandbox adapter when `--adapter` is not given. */
+	/** Sandbox adapter when `--adapter` is not given, in a repository without `.pi-sbx/config.json`. */
 	adapter?: string;
 	/** Gitignored paths (relative to the repository root) copied into a new Sandbox anyway. */
 	carry?: string[];
@@ -17,7 +17,7 @@ export interface Config {
 	postCopy?: string;
 	/**
 	 * Minutes without activity after which a remote Sandbox stops (default 10); the open root session keeps it alive.
-	 * Read by adapters that implement `keepAlive`; the others ignore it.
+	 * A profile's own `idleStopMinutes` overrides it. Read by adapters that implement `keepAlive`; the others ignore it.
 	 */
 	idleStopMinutes?: number;
 }
@@ -31,4 +31,11 @@ export function readConfig(): Config {
 	} catch (error) {
 		throw new Error(`Invalid pi-sbx config ${file}: ${(error as Error).message}`);
 	}
+}
+
+/** Why a config's `carry` or `postCopy` has the wrong type (user or project config), undefined when both are fine. */
+export function carryPostCopyError({ carry, postCopy }: { carry?: unknown; postCopy?: unknown }): string | undefined {
+	if (carry !== undefined && !(Array.isArray(carry) && carry.every((path) => typeof path === "string"))) return `"carry" must be a list of paths`;
+	if (postCopy !== undefined && typeof postCopy !== "string") return `"postCopy" must be a command string`;
+	return undefined;
 }

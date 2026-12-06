@@ -47,11 +47,15 @@ export interface Seam1Options {
 	files?: Record<string, string>;
 	/** Fills the (empty) cwd before the session starts, e.g. with a git repository. */
 	prepare?: (cwd: string) => void;
+	/** Opens the session in this existing directory instead of a new one (e.g. the same repository again). */
+	cwd?: string;
+	/** Scripted UI answers already in place when the session starts (for dialogs opened on session_start). */
+	answers?: (string | boolean)[];
 }
 
 export type Seam1 = Awaited<ReturnType<typeof startSeam1>>;
 
-export async function startSeam1({ extensions, installed, env = {}, ui = true, persist, sessionFile, prepare, files = {} }: Seam1Options) {
+export async function startSeam1({ extensions, installed, env = {}, ui = true, persist, sessionFile, prepare, files = {}, cwd: givenCwd, answers = [] }: Seam1Options) {
 	const networkAttempts: string[] = [];
 	const realFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: unknown) => {
@@ -61,7 +65,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 
 	const root = tempDir("seam1");
 	const agentDir = join(root, "agent");
-	const cwd = join(root, "work");
+	const cwd = givenCwd ?? join(root, "work");
 	mkdirSync(cwd, { recursive: true });
 	for (const [path, content] of Object.entries(files)) {
 		mkdirSync(dirname(join(cwd, path)), { recursive: true });
@@ -115,7 +119,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
 	});
 
-	const uiDouble: UiDouble = { statuses: new Map(), notifications: [], prompts: [], answers: [] };
+	const uiDouble: UiDouble = { statuses: new Map(), notifications: [], prompts: [], answers: [...answers] };
 	let shutdowns = 0;
 	const shutdownHandler = () => void shutdowns++;
 	await session.bindExtensions(ui ? { uiContext: createUiContext(uiDouble), mode: "tui", shutdownHandler } : { shutdownHandler });

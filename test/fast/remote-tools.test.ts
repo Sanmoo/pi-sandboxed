@@ -201,7 +201,7 @@ test("bash names a binary missing from the Sandbox, and leaves other results unc
 			const missing = await h.callTool("bash", { command });
 			assert.equal(missing.isError, true);
 			assert.match(missing.text, /`no-such-tool` is not installed in the Sandbox/, command);
-			assert.match(missing.text, /\.pi-sbx\/Dockerfile/, command);
+			assert.match(missing.text, /\.pi-sbx\/<environment>\/Dockerfile/, command);
 		}
 
 		for (const command of ["exit 3", "exit 127"]) {

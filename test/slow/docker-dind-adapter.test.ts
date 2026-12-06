@@ -67,8 +67,11 @@ test("docker-dind: a session on the built-in environment can `docker run`", asyn
 test("docker-dind: an environment without dockerd refuses to open, naming it", async () => {
 	const h = await startSeam1({
 		extensions: [createExtension({ "docker-dind": dind.adapter })],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: "docker-dind" },
-		files: { ".pi-sbx/Dockerfile": readFileSync(join(BUILTIN_ENVIRONMENT.dir, "Dockerfile"), "utf8") },
+		env: { PI_SBX: "1" },
+		files: {
+			".pi-sbx/config.json": JSON.stringify({ profiles: { dind: { adapter: "docker-dind", environment: "plain" } } }),
+			".pi-sbx/plain/Dockerfile": readFileSync(join(BUILTIN_ENVIRONMENT.dir, "Dockerfile"), "utf8"),
+		},
 	});
 	try {
 		assert.match(h.ui.notifications.map((n) => n.message).join("\n"), /contract: failed: .*missing: dockerd$/m);

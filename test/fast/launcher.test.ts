@@ -54,11 +54,12 @@ function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; 
 	return { status: r.status, stdout: r.stdout, stderr: r.stderr, pi, home };
 }
 
-test("pi-sbx starts pi in sandbox mode, with the sandbox sessions dir and the docker adapter", () => {
-	const r = runPiSbx([]);
+test("pi-sbx starts pi in sandbox mode, with the sandbox sessions dir, leaving the adapter to the extension", () => {
+	const r = runPiSbx([], { config: { adapter: "docker-dind" } });
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(r.pi?.env.PI_SBX, "1");
-	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "docker");
+	assert.equal(r.pi?.env.PI_SBX_ADAPTER, undefined, "only a typed --adapter is passed on");
+	assert.equal(r.pi?.env.PI_SBX_PROFILE, undefined);
 	assert.equal(r.pi?.env.PI_CODING_AGENT_SESSION_DIR, join(r.home, "agent/sbx-sessions"));
 });
 
@@ -79,19 +80,50 @@ test("--adapter accepts docker, docker-dind and daytona", () => {
 });
 
 test("an unknown adapter ends with an error, without starting pi", () => {
-	for (const [args, config] of [[["--adapter", "podman"]], [[], { adapter: "podman" }], [["--adapter"]]] as const) {
-		const r = runPiSbx([...args], { config });
+	for (const args of [["--adapter", "podman"], ["--adapter"]]) {
+		const r = runPiSbx(args);
 		assert.notEqual(r.status, 0);
 		assert.equal(r.pi, undefined);
 		assert.match(r.stderr, /^pi-sbx: .*(podman|needs a value)/m);
 	}
 });
 
-test("without --adapter the user config's default adapter is used", () => {
-	const r = runPiSbx(["-c"], { config: { adapter: "docker-dind" } });
+test("-P, --profile and --profile= reach the extension as PI_SBX_PROFILE and are not passed to pi; -p still reaches pi", () => {
+	for (const args of [["-P", "tools"], ["--profile", "tools"], ["--profile=tools"]]) {
+		const r = runPiSbx(["-p", ...args, "hi"]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(r.pi?.env.PI_SBX_PROFILE, "tools", args.join(" "));
+		assert.deepEqual(r.pi?.argv, ["-p", "hi"], args.join(" "));
+	}
+	const missing = runPiSbx(["-P"]);
+	assert.notEqual(missing.status, 0);
+	assert.match(missing.stderr, /^pi-sbx: --profile needs a value/m);
+	for (const args of [["--profile="], ["-P", ""], ["--adapter="]]) {
+		const empty = runPiSbx(args);
+		assert.notEqual(empty.status, 0, args.join(" "));
+		assert.equal(empty.pi, undefined);
+		assert.match(empty.stderr, /^pi-sbx: --(profile|adapter) needs a value/m);
+	}
+});
+
+test("PI_SBX_ADAPTER and PI_SBX_PROFILE from the caller's environment never reach pi; only typed flags do", () => {
+	const r = runPiSbx([], { env: { PI_SBX_ADAPTER: "daytona", PI_SBX_PROFILE: "remote" } });
 	assert.equal(r.status, 0, r.stderr);
-	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "docker-dind");
-	assert.equal(runPiSbx(["--adapter", "daytona"], { config: { adapter: "docker-dind" } }).pi?.env.PI_SBX_ADAPTER, "daytona");
+	assert.equal(r.pi?.env.PI_SBX_ADAPTER, undefined);
+	assert.equal(r.pi?.env.PI_SBX_PROFILE, undefined);
+	const typed = runPiSbx(["-P", "tools"], { env: { PI_SBX_ADAPTER: "daytona" } });
+	assert.equal(typed.status, 0, typed.stderr);
+	assert.equal(typed.pi?.env.PI_SBX_PROFILE, "tools");
+	assert.equal(typed.pi?.env.PI_SBX_ADAPTER, undefined);
+});
+
+test("-P together with --adapter ends with an error, without starting pi", () => {
+	for (const args of [["-P", "tools", "--adapter", "docker"], ["--adapter=docker", "--profile=tools"]]) {
+		const r = runPiSbx(args);
+		assert.notEqual(r.status, 0);
+		assert.equal(r.pi, undefined);
+		assert.match(r.stderr, /^pi-sbx: .*--profile.*--adapter/m);
+	}
 });
 
 test("--depth <n> reaches the extension as PI_SBX_DEPTH and is not passed to pi", () => {
@@ -167,4 +199,13 @@ test("--rebuild reaches the extension as PI_SBX_REBUILD=1 and is not passed to p
 	assert.deepEqual(r.pi?.argv, ["-c", "hi"]);
 	assert.equal(r.pi?.env.PI_SBX_REBUILD, "1");
 	assert.equal(runPiSbx([]).pi?.env.PI_SBX_REBUILD, undefined);
+});
+
+test("--recreate reaches the extension as PI_SBX_RECREATE=1 and is not passed to pi", () => {
+	const r = runPiSbx(["-c", "-P", "tools", "--recreate", "hi"]);
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(r.pi?.argv, ["-c", "hi"]);
+	assert.equal(r.pi?.env.PI_SBX_RECREATE, "1");
+	assert.equal(r.pi?.env.PI_SBX_PROFILE, "tools");
+	assert.equal(runPiSbx([]).pi?.env.PI_SBX_RECREATE, undefined);
 });

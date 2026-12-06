@@ -6,7 +6,7 @@ import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.
 import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
-import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { SandboxConnection, UNRESOLVED_ADAPTER, WORKSPACE } from "./sandbox.ts";
 import { mirrorSkills } from "./skills.ts";
 import { syncCommits } from "./sync.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
@@ -14,16 +14,18 @@ import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandb
 import { sandboxGrepTool } from "./tools/grep.ts";
 import { registerTransfer } from "./transfer.ts";
 
-export const DEFAULT_ADAPTER = "docker";
-
-/** Builds the extension over a set of Sandbox adapters, keyed by the name `PI_SBX_ADAPTER` selects. */
+/** Builds the extension over a set of Sandbox adapters, keyed by name (`--adapter`, a profile's `adapter`). */
 export function createExtension(adapters: Record<string, SandboxAdapter>) {
 	return (pi: ExtensionAPI) => {
 		if (process.env.PI_SBX !== "1") return refuseOutsideSandboxMode(pi);
 
-		const sandbox = new SandboxConnection(process.env.PI_SBX_ADAPTER || DEFAULT_ADAPTER, adapters, (type, data) =>
-			pi.appendEntry(type, data),
-		);
+		// What the user typed on pi-sbx; the root session resolves its Sandbox profile from it.
+		const request = {
+			profile: process.env.PI_SBX_PROFILE || undefined,
+			adapter: process.env.PI_SBX_ADAPTER || undefined,
+			recreate: process.env.PI_SBX_RECREATE === "1",
+		};
+		const sandbox = new SandboxConnection(request, adapters, (type, data) => pi.appendEntry(type, data));
 		pi.registerTool(sandboxBashTool(sandbox));
 		pi.registerTool(sandboxReadTool(sandbox));
 		pi.registerTool(sandboxWriteTool(sandbox));
@@ -50,7 +52,7 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.
 		pi.on("before_agent_start", (event) => {
-			event.systemPromptOptions.sections[CONTEXT_SECTION] = contextBlock(sandbox.adapterName, sandbox.optionalClis ?? []);
+			event.systemPromptOptions.sections[CONTEXT_SECTION] = contextBlock(sandbox.adapterName ?? UNRESOLVED_ADAPTER, sandbox.optionalClis ?? []);
 		});
 		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
 		pi.on("user_bash", (_event, ctx) => {

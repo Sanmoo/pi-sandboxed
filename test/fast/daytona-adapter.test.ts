@@ -518,20 +518,16 @@ test("daytona: a stopped Sandbox that cannot be resumed fails the operation and 
 	});
 });
 
-test("daytona: idle stop and the wall-clock backstop follow idleStopMinutes from the config file", async () => {
+test("daytona: idle stop and the wall-clock backstop follow the idleStopMinutes it is given, not the config file", async () => {
 	await withKey(KEY, async () => {
 		const double = sdkDouble();
 		const adapter = adapterOf(double);
 		const image = await adapter.ensureImage(env, "k", () => {});
-		await withConfig({ idleStopMinutes: 5 }, () => adapter.create(image));
-		const [[, options]] = double.of("create") as [[string, { lifecyclePolicy: Record<string, unknown> }]];
-		assert.equal(options.lifecyclePolicy.idleExpirySeconds, 300);
-		assert.ok((options.lifecyclePolicy.timeoutSeconds as number) > 300);
-
-		for (const bad of [0, -1, "10"]) {
-			await withConfig({ idleStopMinutes: bad }, () => assert.rejects(adapter.create(image), /idleStopMinutes/));
-		}
-		assert.equal(double.of("create").length, 1);
+		await withConfig({ idleStopMinutes: 30 }, () => adapter.create(image, 5));
+		await withConfig({ idleStopMinutes: 30 }, () => adapter.create(image));
+		const policies = double.of("create").map(([, o]) => (o as { lifecyclePolicy: { idleExpirySeconds: number; timeoutSeconds: number } }).lifecyclePolicy);
+		assert.deepEqual(policies.map((p) => p.idleExpirySeconds), [300, 600], "the given minutes, else the default 10");
+		assert.ok(policies.every((p) => p.timeoutSeconds > p.idleExpirySeconds));
 	});
 });
 
@@ -562,6 +558,23 @@ test("daytona: keepAlive re-arms idle stop and the wall clock at once and every 
 		await settle();
 		assert.equal(double.of("resetIdleTimer").length, 2, "no beat after release");
 		assert.deepEqual(warnings, []);
+	});
+});
+
+test("daytona: keepAlive follows the idleStopMinutes it is given", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}), 5);
+		const release = adapter.keepAlive!(id, () => {}, 5);
+		await settle();
+		const [[, policy]] = double.of("updateLifecyclePolicy") as [[string, { idleExpirySeconds: number }]];
+		assert.equal(policy.idleExpirySeconds, 300);
+		t.mock.timers.tick(60_000);
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 2, "a beat every fifth of 5 minutes");
+		release();
 	});
 });
 

@@ -20,6 +20,10 @@ _Avoid_: devcontainer, image definition
 A named choice of Sandbox adapter and Sandbox environment declared by a repository, one of which is its default.
 _Avoid_: preset, mode, config
 
+**Implicit profile**:
+The unnamed Sandbox profile a session gets without a declared one: in a repository without `.pi-sbx/config.json` (the user's adapter and default environment), or with an ad hoc `--adapter` (that adapter with the default profile's environment).
+_Avoid_: default profile (that one is declared)
+
 **Environment key**:
 The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter.
 _Avoid_: image tag, cache key

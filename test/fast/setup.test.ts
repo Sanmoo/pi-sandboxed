@@ -78,14 +78,17 @@ function binWith(tools: string[]) {
 
 const CONTRACT_TOOLS = ["sh", "bash", "git", "tar", "find", "grep"];
 
-test("the project's .pi-sbx/ is the Sandbox environment when it has a Dockerfile", async () => {
+/** A project whose single profile builds `.pi-sbx/lean/` with the double adapter. */
+const leanProject = { ".pi-sbx/config.json": JSON.stringify({ profiles: { lean: { adapter: "double", environment: "lean" } } }), ".pi-sbx/lean/Dockerfile": "FROM alpine" };
+
+test("the profile's .pi-sbx/<environment>/ is the Sandbox environment", async () => {
 	const adapter = createTempDirAdapter();
-	const { log, cwd } = await openWith(adapter, { files: { ".pi-sbx/Dockerfile": "FROM alpine", ".pi-sbx/setup.sh": "echo 1" } });
-	assert.deepEqual(adapter.images, [`double:${environmentKey({ dir: join(cwd, ".pi-sbx") }, "double")}`]);
-	assert.ok(log.some((n) => /environment/.test(n.message) && n.message.includes(join(cwd, ".pi-sbx"))), JSON.stringify(log));
+	const { log, cwd } = await openWith(adapter, { files: { ...leanProject, ".pi-sbx/lean/setup.sh": "echo 1" } });
+	assert.deepEqual(adapter.images, [`double:${environmentKey({ dir: join(cwd, ".pi-sbx/lean") }, "double")}`]);
+	assert.ok(log.some((n) => /environment/.test(n.message) && n.message.includes(join(cwd, ".pi-sbx/lean"))), JSON.stringify(log));
 });
 
-test("without .pi-sbx/, the user's default environment is used with a visible notice; without it, the built-in one", async () => {
+test("without a project environment, the user's default environment is used with a visible notice; without it, the built-in one", async () => {
 	const config = tempDir("config");
 	mkdirSync(join(config, "environment"));
 	writeFileSync(join(config, "environment/Dockerfile"), "FROM debian");
@@ -100,9 +103,9 @@ test("without .pi-sbx/, the user's default environment is used with a visible no
 	assert.deepEqual(builtin.images, [`double:${environmentKey(BUILTIN_ENVIRONMENT, "double")}`]);
 });
 
-test("PI_SBX_REBUILD=1 rebuilds an image that already exists", async () => {
+test("PI_SBX_REBUILD=1 rebuilds the profile's image when it already exists", async () => {
 	const adapter = createTempDirAdapter();
-	const files = { ".pi-sbx/Dockerfile": "FROM alpine" };
+	const files = leanProject;
 	await openWith(adapter, { files });
 	await openWith(adapter, { files });
 	assert.equal(adapter.images.length, 1, "an existing Environment key is reused");

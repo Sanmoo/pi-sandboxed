@@ -8,6 +8,8 @@ export const RECORD_TYPE = "pi-sbx-sandbox";
 
 export interface SandboxRecord {
 	adapter: string;
+	/** The Sandbox profile; absent for the implicit one, an ad hoc `--adapter` and records older than profiles. */
+	profile?: string;
 	sandboxId: string;
 	/** From the Contract check at creation, so a reattach needs no new check. */
 	optionalClis?: string[];
@@ -55,9 +57,9 @@ export async function reattach(adapter: SandboxAdapter, id: string, log: SetupLo
 }
 
 /** Told to the agent when its Sandbox had to be replaced. */
-export function lostStateNotice(record: SandboxRecord): string {
+export function lostStateNotice(record: SandboxRecord, why: string): string {
 	return (
-		`The previous Sandbox of this session (${record.sandboxId}, adapter ${record.adapter}) could not be reattached, ` +
+		`The previous Sandbox of this session (${record.sandboxId}, adapter ${record.adapter}) ${why}, ` +
 		"so its state was lost: a new Sandbox was created from the current checkout. " +
 		"Anything installed or changed only inside the old Sandbox must be redone."
 	);

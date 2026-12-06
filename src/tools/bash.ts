@@ -35,7 +35,7 @@ function withMissingBinaryHint(result: BashResult): BashResult {
 	const hint =
 		`\`${bin}\` is not installed in the Sandbox: commands run there, not on the host. ` +
 		`If you did not write \`${bin}\`, a host extension rewrote the command. ` +
-		"Install it in the Sandbox environment's Dockerfile (`.pi-sbx/Dockerfile`, or your default environment's).";
+		"Install it in the Sandbox environment's Dockerfile (`.pi-sbx/<environment>/Dockerfile` of the profile in use, or your default environment's).";
 	return { ...result, content: [...result.content.slice(0, -1), { ...last, text: `${last.text}\n\n${hint}` }] };
 }
 
