@@ -103,6 +103,12 @@ export function lambdaMicrovmsDockerDouble() {
 	const started = (endpoint: string) => answering(`${endpoint}/health`);
 
 	const clients: LambdaMicrovmClients = {
+		// The conformance suite never asks for a Cost estimate.
+		pricing: {
+			async getProducts() {
+				throw new Error("the Docker-backed double has no Price List API");
+			},
+		},
 		s3: {
 			async putObject({ Key, Body }) {
 				objects.set(Key!, Buffer.from(Body as Uint8Array));

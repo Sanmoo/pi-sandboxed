@@ -2,7 +2,8 @@
 // endpoints (Seam 1: no network, no Docker). A build succeeds at once and keeps the zip it was given; a "MicroVM" is a
 // temporary directory standing in for its `/`, and its endpoint serves the runner's API (exec, send, receive) with
 // commands run on the host by bash, so they must use paths relative to their cwd to stay inside it (as with the
-// temp-dir adapter). Every client call is recorded in `calls`.
+// temp-dir adapter). A MicroVM counts the time it runs, by `Date.now`, as the runner does through its hooks. The Price
+// List API answers with the us-east-1 list prices of spike #60. Every client call is recorded in `calls`.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
@@ -38,9 +39,21 @@ export interface MemoryVm {
 	runnerToken?: string;
 	/** Proxy auth tokens created for it. */
 	proxyTokens: Set<string>;
+	/** What the runner's `/usage` counts: seconds on until `since` (when running), starts and suspends. */
+	usage: { seconds: number; since?: number; starts: number; suspends: number };
 }
 
-export function lambdaMicrovmsMemoryDouble() {
+/** us-east-1 list prices (spike #60), by Price List API `group`. */
+const PRICES: Record<string, string> = {
+	"AWS-Lambda-MicroVM-vCPU-Second-ARM": "0.0000276944",
+	"AWS-Lambda-MicroVM-Memory-GB-Second-ARM": "0.0000036667",
+	"AWS-Lambda-MicroVM-vCPU-Second": "0.0000326557",
+	"AWS-Lambda-MicroVM-Memory-GB-Second": "0.0000043235",
+	"AWS-Lambda-MicroVM-Snapshot-Read-GB": "0.0015467699",
+	"AWS-Lambda-MicroVM-Snapshot-Write-GB": "0.0037977138",
+};
+
+export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingDenied?: boolean } = {}) {
 	const objects = new Map<string, Buffer>();
 	const images = new Map<string, MemoryImage>();
 	const vms = new Map<string, MemoryVm>();
@@ -95,7 +108,8 @@ export function lambdaMicrovmsMemoryDouble() {
 			// The adapter's layer creates the workspace in the image.
 			mkdirSync(join(root, "workspace"));
 			const runnerToken = JSON.parse(runHookPayload ?? "{}").token;
-			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, runnerToken, proxyTokens: new Set() });
+			const usage = { seconds: 0, since: Date.now(), starts: 1, suspends: 0 };
+			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, runnerToken, proxyTokens: new Set(), usage });
 			return { microvmId: id };
 		},
 		async getMicrovm({ microvmIdentifier }) {
@@ -109,11 +123,16 @@ export function lambdaMicrovmsMemoryDouble() {
 			return { authToken: { "X-aws-proxy-auth": token } };
 		},
 		async suspendMicrovm({ microvmIdentifier }) {
-			vm(microvmIdentifier!).state = "SUSPENDED";
+			const found = vm(microvmIdentifier!);
+			const { usage } = found;
+			if (usage.since !== undefined) Object.assign(usage, { seconds: usage.seconds + (Date.now() - usage.since) / 1000, since: undefined, suspends: usage.suspends + 1 });
+			found.state = "SUSPENDED";
 			return {};
 		},
 		async resumeMicrovm({ microvmIdentifier }) {
-			vm(microvmIdentifier!).state = "RUNNING";
+			const found = vm(microvmIdentifier!);
+			if (found.usage.since === undefined) Object.assign(found.usage, { since: Date.now(), starts: found.usage.starts + 1 });
+			found.state = "RUNNING";
 			return {};
 		},
 		async terminateMicrovm({ microvmIdentifier }) {
@@ -137,6 +156,17 @@ export function lambdaMicrovmsMemoryDouble() {
 				calls.push(["deleteObject", { Key }]);
 				objects.delete(Key!);
 				return {};
+			},
+		},
+		pricing: {
+			async getProducts(input) {
+				calls.push(["getProducts", input]);
+				if (pricingDenied) throw Object.assign(new Error("not authorized to perform: pricing:GetProducts"), { name: "AccessDeniedException" });
+				const filter = (field: string) => input.Filters?.find((f) => f.Field === field)?.Value;
+				const price = input.ServiceCode === "AWSLambda" && filter("regionCode") === "us-east-1" ? PRICES[filter("group") ?? ""] : undefined;
+				if (!price) return { PriceList: [] };
+				const product = { product: { attributes: { group: filter("group") } }, terms: { OnDemand: { "SKU.TERM": { priceDimensions: { "SKU.TERM.RATE": { pricePerUnit: { USD: price } } } } } } };
+				return { PriceList: [JSON.stringify(product)] };
 			},
 		},
 		microvms: Object.fromEntries(
@@ -164,6 +194,10 @@ export function lambdaMicrovmsMemoryDouble() {
 		switch (`${init.method ?? "GET"} ${url.pathname}`) {
 			case "GET /health":
 				return new Response("ok\n");
+			case "GET /usage": {
+				const { seconds, since, starts, suspends } = found.usage;
+				return Response.json({ seconds: seconds + (since === undefined ? 0 : (Date.now() - since) / 1000), starts, suspends });
+			}
 			case "POST /exec":
 				return exec(JSON.parse(await new Response(init.body).text()), path, init.signal ?? undefined);
 			case "POST /send":

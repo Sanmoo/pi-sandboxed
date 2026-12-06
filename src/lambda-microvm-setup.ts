@@ -19,6 +19,8 @@ function minimalStatements(bucket: string, roleArn: string): { Action: string[];
 		{ Action: lambda.map((a) => `lambda:${a}`), Resource: "*" },
 		{ Action: ["iam:PassRole"], Resource: roleArn },
 		{ Action: ["s3:PutObject", "s3:DeleteObject"], Resource: `arn:aws:s3:::${bucket}/*` },
+		// The Cost estimate's list prices.
+		{ Action: ["pricing:GetProducts"], Resource: "*" },
 	];
 }
 

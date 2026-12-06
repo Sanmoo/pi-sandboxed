@@ -62,7 +62,7 @@ test("a lambda-microvm session opens a MicroVM from a tagged image, runs bash in
 		const [vm] = double.vms.values();
 		assert.equal(readFileSync(double.hostPath(vm.id, "/workspace/marker"), "utf8"), "sbx\n");
 		assert.equal(existsSync(join(h.cwd, "marker")), false, "nothing written on the host cwd");
-		assert.equal(h.ui.statuses.get("pi-sbx"), "sbx · lambda-microvm · running");
+		assert.match(h.ui.statuses.get("pi-sbx") ?? "", /^sbx · lambda-microvm · running( · <\$0\.01)?$/);
 		const [image] = double.images.values();
 		assert.match(image.name, /^pi-sbx-/);
 		assert.deepEqual(image.tags, { "pi-sandboxed.adapter": "lambda-microvm" });

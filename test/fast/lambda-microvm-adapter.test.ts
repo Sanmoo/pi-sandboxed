@@ -88,6 +88,15 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 		return found;
 	};
 	const clients: LambdaMicrovmClients = {
+		pricing: {
+			// Round list prices, so the Cost estimate shows its parts: $1 per vCPU-second, $100 per GB read, $1000 per GB written.
+			async getProducts({ Filters = [] }) {
+				const group = Filters.find((f) => f.Field === "group")?.Value ?? "";
+				const usd = { "AWS-Lambda-MicroVM-vCPU-Second-ARM": "1", "AWS-Lambda-MicroVM-Memory-GB-Second-ARM": "0", "AWS-Lambda-MicroVM-Snapshot-Read-GB": "100", "AWS-Lambda-MicroVM-Snapshot-Write-GB": "1000" }[group];
+				const product = { terms: { OnDemand: { offer: { priceDimensions: { rate: { pricePerUnit: { USD: usd } } } } } } };
+				return { PriceList: usd ? [JSON.stringify(product)] : [] };
+			},
+		},
 		s3: {
 			async putObject({ Bucket, Key, Body }) {
 				assert.equal(Bucket, CONFIG.bucket);
@@ -165,12 +174,17 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 				vm(microvmIdentifier!);
 				return { authToken: { "X-aws-proxy-auth": "aws-proxy-token" } };
 			},
+			// The service calls the suspend and resume hooks, as it does the run hook.
 			async suspendMicrovm({ microvmIdentifier }) {
-				vm(microvmIdentifier!).state = "SUSPENDED";
+				const found = vm(microvmIdentifier!);
+				await fetch(`${found.hooks}/aws/lambda-microvms/runtime/v1/suspend`, { method: "POST" });
+				found.state = "SUSPENDED";
 				return {};
 			},
 			async resumeMicrovm({ microvmIdentifier }) {
-				vm(microvmIdentifier!).state = "RUNNING";
+				const found = vm(microvmIdentifier!);
+				await fetch(`${found.hooks}/aws/lambda-microvms/runtime/v1/resume`, { method: "POST" });
+				found.state = "RUNNING";
 				return {};
 			},
 			async terminateMicrovm({ microvmIdentifier }) {
@@ -380,4 +394,17 @@ test("list finds the adapter's MicroVMs through its images: suspended ones are s
 	await adapter.destroy(second);
 	assert.deepEqual(await own(), expected({ [id]: "running" }));
 	assert.deepEqual(await other.list(), [{ id: foreign, state: "running" }]);
+});
+
+test("the runner counts the seconds between its run or resume hook and its suspend hook, which the Cost estimate charges", async () => {
+	const { adapter, id } = await sandbox();
+	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+	await pause(400);
+	await adapter.stop(id);
+	await pause(800);
+	await adapter.resume(id);
+	await pause(400);
+	// 2 GB snapshots: read on the run and the resume (2 × 2 × $100), written on the suspend (2 × $1000).
+	const seconds = (await adapter.costEstimate!(id))! - 2400;
+	assert.ok(seconds >= 0.8 && seconds < 1.4, `${seconds} s on, without the 0.8 s suspended`);
 });

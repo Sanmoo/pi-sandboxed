@@ -244,7 +244,7 @@ test("without iam:SimulatePrincipalPolicy, setup prints the whole minimal policy
 	assert.match(r.stdout, /iam:SimulatePrincipalPolicy/);
 	const policy = printedPolicy(r.stdout);
 	const actions = policy.Statement.flatMap((s: any) => [s.Action].flat());
-	for (const a of ["lambda:RunMicrovm", "lambda:CreateMicrovmAuthToken", "iam:PassRole", "s3:PutObject", "s3:DeleteObject"]) assert.ok(actions.includes(a), a);
+	for (const a of ["lambda:RunMicrovm", "lambda:CreateMicrovmAuthToken", "iam:PassRole", "s3:PutObject", "s3:DeleteObject", "pricing:GetProducts"]) assert.ok(actions.includes(a), a);
 	const passRole = policy.Statement.find((s: any) => [s.Action].flat().includes("iam:PassRole"));
 	assert.equal(passRole.Resource, ROLE_ARN);
 	assert.ok(r.config?.lambdaMicrovm, "config still saved");
