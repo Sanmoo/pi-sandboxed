@@ -31,7 +31,7 @@ function cloneOrigin(cwd: string) {
 function advanceOrigin(origin: string, n: number) {
 	const other = tempDir("other");
 	git(other, "clone", "-q", origin, ".");
-	for (let i = 0; i < n; i++) commit(other, `upstream-${i}-${Math.random()}`);
+	for (let i = 0; i < n; i++) commit(other, `upstream-${i}`);
 	git(other, "push", "-q", "origin", "main");
 }
 
@@ -46,7 +46,7 @@ async function session(adapter: TempDirAdapter, options: { prepare?: (cwd: strin
 }
 
 /** Prompts once; returns what the model was sent and the pi-sbx messages the session shows. */
-async function firstRun(h: Seam1) {
+async function promptOnce(h: Seam1) {
 	let sent = "";
 	h.faux.setResponses([(context) => ((sent = JSON.stringify(context.messages)), fauxAssistantMessage(fauxText("ok")))]);
 	await h.session.prompt("hello");
@@ -62,11 +62,11 @@ test("a branch behind its upstream: the session shows how far, the agent is told
 	await session(createTempDirAdapter(), { prepare: (cwd) => ((origin = cloneOrigin(cwd)), advanceOrigin(origin, 3)) }, async (h) => {
 		const head = git(h.cwd, "rev-parse", "HEAD");
 		const branches = git(h.cwd, "for-each-ref", "refs/heads");
-		const { sent, shown } = await firstRun(h);
+		const { sent, shown } = await promptOnce(h);
 		assert.equal(shown.length, 1, JSON.stringify(shown));
 		assert.match(shown[0], /\bmain is 3 commits behind origin\/main/);
 		assert.match(sent, /main is 3 commits behind origin\/main/);
-		const second = await firstRun(h);
+		const second = await promptOnce(h);
 		assert.equal(second.shown.length, 1, "told once");
 		assert.equal(second.sent.split("behind origin/main").length, 2, "kept in the history, not added again");
 		assert.equal(git(h.cwd, "rev-parse", "HEAD"), head, "the host branch is unchanged");
@@ -86,7 +86,7 @@ const silent: [string, (cwd: string) => void][] = [
 for (const [name, prepare] of silent) {
 	test(`no message when the branch is ${name}`, async () => {
 		await session(createTempDirAdapter(), { prepare }, async (h) => {
-			const { sent, shown } = await firstRun(h);
+			const { sent, shown } = await promptOnce(h);
 			assert.deepEqual(shown, []);
 			assert.doesNotMatch(sent, /behind/);
 		});
@@ -98,12 +98,12 @@ test("a resumed session reattaching its Sandbox checks nothing", async () => {
 	let origin = "";
 	let cwd = "";
 	const file = await session(adapter, { prepare: (dir) => ((cwd = dir), (origin = cloneOrigin(dir))) }, async (h) => {
-		assert.deepEqual((await firstRun(h)).shown, []);
+		assert.deepEqual((await promptOnce(h)).shown, []);
 	});
 	advanceOrigin(origin, 2);
 	await session(adapter, { cwd, sessionFile: file }, async (h) => {
 		assert.match(h.ui.notifications.map((n) => n.message).join("\n"), /reattached sbx-1/);
-		const { sent, shown } = await firstRun(h);
+		const { sent, shown } = await promptOnce(h);
 		assert.deepEqual(shown.filter((m) => /behind/.test(m)), []);
 		assert.doesNotMatch(sent, /behind/);
 		assert.equal(git(cwd, "rev-list", "--count", "HEAD..origin/main"), "0", "origin was not fetched");

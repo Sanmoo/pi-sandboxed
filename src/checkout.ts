@@ -1,6 +1,6 @@
 // The user's checkout entering a new Sandbox: one tar with the current branch's history plus the working-tree
 // files that differ from it (and the configured `carry` paths), cloned into /workspace with the host's git identity;
-// then the post-copy command.
+// then the post-copy command. Alongside, how far the copied branch is behind its upstream.
 import { execFile } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
