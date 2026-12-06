@@ -1,5 +1,6 @@
 // The user's checkout entering a new Sandbox: one tar with the current branch's history plus the working-tree
-// files that differ from it (and the configured `carry` paths), cloned into /workspace; then the post-copy command.
+// files that differ from it (and the configured `carry` paths), cloned into /workspace with the host's git identity;
+// then the post-copy command.
 import { execFile } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -65,6 +66,8 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 		const head = await gitOrUndefined(root, "rev-parse", "--verify", "-q", "HEAD");
 		const branch = await gitOrUndefined(root, "symbolic-ref", "-q", "--short", "HEAD");
 		const origin = await gitOrUndefined(root, "remote", "get-url", "origin");
+		// The Sandbox has no git identity of its own; the agent's commits are the user's.
+		const identity = { "user.name": await gitOrUndefined(root, "config", "user.name"), "user.email": await gitOrUndefined(root, "config", "user.email") };
 
 		// History: a bundle of the branch, or a shallow bare clone (bundles cannot be shallow).
 		let history: string | undefined;
@@ -103,6 +106,7 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 				? `git -c advice.detachedHead=false clone -q ${s}/${history} workspace && git -C workspace remote remove origin`
 				: "git init -q workspace",
 			origin ? `git -C workspace remote add origin ${quote(withoutCredentials(origin))}` : "",
+			...Object.entries(identity).map(([key, value]) => (value ? `git -C workspace config ${key} ${quote(value)}` : "")),
 			history && branch ? `git -C workspace update-ref ${quote(`refs/pi-sbx/synced/${branch}`)} HEAD` : "",
 			deleted.length > 0 ? `while IFS= read -r -d '' f; do rm -f -- "workspace/$f"; done < ${s}/${DELETED}` : "",
 			`rm -rf ${s}/${HISTORY_BUNDLE} ${s}/${HISTORY_SHALLOW} ${s}/${DELETED}`,
