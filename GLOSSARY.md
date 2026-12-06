@@ -13,8 +13,12 @@ The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `day
 _Avoid_: backend, provider, driver
 
 **Sandbox environment**:
-The `.pi-sbx/` directory of a repository, or the user's default environment, from which the Sandbox image is built.
+A directory holding a Dockerfile, the whole build context of a Sandbox image: one of a repository's `.pi-sbx/<name>/` directories, the user's default environment, or a built-in one.
 _Avoid_: devcontainer, image definition
+
+**Sandbox profile**:
+A named choice of Sandbox adapter and Sandbox environment declared by a repository, one of which is its default.
+_Avoid_: preset, mode, config
 
 **Environment key**:
 The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter.
