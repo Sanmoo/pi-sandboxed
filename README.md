@@ -66,6 +66,10 @@ npm run test:daytona  # opt-in, outside the gate: the daytona adapter against th
 npm run typecheck
 ```
 
+## Contributing
+
+Report bugs and propose changes in [GitHub Issues](https://github.com/Sanmoo/pi-sandboxed/issues). Changes land through pull requests against `main`, which is protected. Before opening one, run `npm test` and `npm run typecheck` (see **Development**).
+
 ## License notices
 
 `src/adapters/daytona.ts` contains code derived from `@daytona/pi` (Apache-2.0); see `NOTICE` and `LICENSES/Apache-2.0.txt`.
