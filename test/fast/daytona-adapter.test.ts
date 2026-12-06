@@ -309,6 +309,18 @@ test("daytona: the image is named by the Environment key, built from the environ
 	});
 });
 
+test("daytona: without DAYTONA_API_KEY the key is read from <config dir>/daytona-api-key", async () => {
+	const double = sdkDouble();
+	const file = join(process.env.PI_SBX_CONFIG_DIR!, "daytona-api-key");
+	writeFileSync(file, `${KEY}\n`);
+	try {
+		await withKey(undefined, () => adapterOf(double).ensureImage(env, "k", () => {}));
+		assert.equal(double.catalogRequests[0]?.authorization, `Bearer ${KEY}`);
+	} finally {
+		rmSync(file);
+	}
+});
+
 test("daytona: the image is built for amd64 in a leaf region that serves amd64, read from the CPU catalog with the key", async () => {
 	const double = sdkDouble();
 	await withKey(KEY, async () => {

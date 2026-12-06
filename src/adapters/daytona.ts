@@ -1,25 +1,35 @@
 // The `daytona` Sandbox adapter: a remote Sandbox on Daytona v2 (ADR-0004), from an image built out of the Sandbox
-// environment, operated through the Daytona SDK. The API key is read from the host's DAYTONA_API_KEY and only ever
-// given to the SDK client and the Daytona API.
+// environment, operated through the Daytona SDK. The API key is read from the host's DAYTONA_API_KEY, else from
+// `<config dir>/daytona-api-key`, and only ever given to the SDK client and the Daytona API.
 //
 // Portions derived from @daytona/pi (https://github.com/daytona/integrations), Copyright Daytona Platforms Inc.
 // SPDX-License-Identifier: Apache-2.0. Modified for pi-sandboxed; see NOTICE.
 import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
+import { configDir } from "../config.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
 import { ADAPTER_LABEL, EXEC_WRAPPER } from "./docker.ts";
 
 /** Images are named `pi-sbx-<Environment key>`. */
 export const IMAGE_PREFIX = "pi-sbx-";
-const NO_KEY =
-	"DAYTONA_API_KEY is not set: the daytona adapter needs a Daytona API key in the host environment (it never enters the Sandbox)";
+const NO_KEY = () =>
+	`DAYTONA_API_KEY is not set and ${daytonaKeyFile()} is missing: the daytona adapter needs a Daytona API key on the host (it never enters the Sandbox)`;
+
+/** Where the Daytona API key can be kept instead of DAYTONA_API_KEY (owner-only permissions advised). */
+export const daytonaKeyFile = () => join(configDir(), "daytona-api-key");
+
+/** DAYTONA_API_KEY, else the key file's content; undefined when neither has one. */
+export function daytonaApiKey(): string | undefined {
+	const file = daytonaKeyFile();
+	return process.env.DAYTONA_API_KEY || (existsSync(file) && readFileSync(file, "utf8").trim()) || undefined;
+}
 /** Custom images only work on amd64 for now (ADR-0004). */
 const ARCH = "amd64";
 const BUILD_TAIL_LINES = 30;
@@ -142,8 +152,8 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		return { Daytona, DEFAULT_V2_API_URL, ImageBuilder };
 	};
 	const apiKey = () => {
-		const key = process.env.DAYTONA_API_KEY;
-		if (!key) throw new Error(NO_KEY);
+		const key = daytonaApiKey();
+		if (!key) throw new Error(NO_KEY());
 		return key;
 	};
 	let client: Promise<DaytonaClient> | undefined;
