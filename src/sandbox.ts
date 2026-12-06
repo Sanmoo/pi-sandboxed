@@ -15,12 +15,15 @@ import { openSandbox, setupLog } from "./setup.ts";
 export const WORKSPACE = "/workspace";
 export const STATUS_KEY = "pi-sbx";
 
+/** Shown as the adapter before the session's Sandbox profile is resolved. */
+export const UNRESOLVED_ADAPTER = "unresolved";
+
 export type SandboxStatus = "starting" | "running" | "unreachable";
 
 export class SandboxUnreachableError extends Error {
 	constructor(adapterName: string | undefined, cause: unknown) {
 		const reason = cause instanceof Error ? cause.message : String(cause);
-		super(`Sandbox unreachable (adapter ${adapterName ?? "unresolved"}): ${reason}. Nothing was run on the host.`, { cause });
+		super(`Sandbox unreachable (adapter ${adapterName ?? UNRESOLVED_ADAPTER}): ${reason}. Nothing was run on the host.`, { cause });
 	}
 }
 

@@ -6,7 +6,7 @@ import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.
 import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
-import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { SandboxConnection, UNRESOLVED_ADAPTER, WORKSPACE } from "./sandbox.ts";
 import { mirrorSkills } from "./skills.ts";
 import { syncCommits } from "./sync.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
@@ -52,7 +52,7 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.
 		pi.on("before_agent_start", (event) => {
-			event.systemPromptOptions.sections[CONTEXT_SECTION] = contextBlock(sandbox.adapterName ?? "unresolved", sandbox.optionalClis ?? []);
+			event.systemPromptOptions.sections[CONTEXT_SECTION] = contextBlock(sandbox.adapterName ?? UNRESOLVED_ADAPTER, sandbox.optionalClis ?? []);
 		});
 		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
 		pi.on("user_bash", (_event, ctx) => {
