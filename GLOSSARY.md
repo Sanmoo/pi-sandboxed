@@ -39,3 +39,11 @@ _Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state)
 **Cost estimate**:
 What a Sandbox has cost over its whole life (running and stopped, across every session that used it), in USD, as its provider estimates it at list price before credits. It is not the bill.
 _Avoid_: credits, billing, spend
+
+**Resumable Sandbox**:
+A stopped Sandbox that a session not open now would still reattach when resumed.
+_Avoid_: suspended, paused, idle (an Idle stop leaves the session open, and that Sandbox is in use)
+
+**Orphaned Sandbox**:
+A Sandbox no session would reattach any more: its session replaced it, or every session that used it is gone.
+_Avoid_: stale, dangling, leftover
