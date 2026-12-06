@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
+import { requireAdapterConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
@@ -123,6 +124,7 @@ export class SandboxConnection {
 		this.adapterName = adapterName;
 		this.profile = profile.name;
 		this.setStatus(ctx, "starting");
+		await requireAdapterConsent(ctx, profile);
 		const log = setupLog(ctx);
 		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
 		const record = sandboxRecord(ctx.sessionManager.getEntries());
