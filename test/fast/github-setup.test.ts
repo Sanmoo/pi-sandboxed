@@ -1,7 +1,7 @@
 // Seam 3: `pi-sbx github-setup` run as a process against a fake GitHub API served locally.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -66,8 +66,22 @@ interface Run {
 	requests: string[];
 }
 
+interface SetupOptions {
+	/** Called with the token file's path before the command runs. */
+	prepare?: (tokenFile: string) => void;
+	/** PI_SBX_GITHUB_API instead of the fake's URL. */
+	api?: string;
+	/** Run under a terminal (`script`), typing `input` once the prompt shows. */
+	tty?: boolean;
+}
+
 /** Runs `pi-sbx github-setup` in a checkout whose origin is `origin`, typing `input` on stdin. */
-async function runSetup(input: string, token: FakeToken, origin = "git@github.com:acme/widget.git"): Promise<Run> {
+async function runSetup(
+	input: string,
+	token: FakeToken,
+	origin = "git@github.com:acme/widget.git",
+	{ prepare, api, tty }: SetupOptions = {},
+): Promise<Run> {
 	const home = tempDir("github-setup");
 	const cwd = join(home, "checkout");
 	mkdirSync(cwd);
@@ -81,19 +95,29 @@ async function runSetup(input: string, token: FakeToken, origin = "git@github.co
 	}
 	const github = await fakeGithub(token);
 	const configDir = join(home, "config");
+	const tokenFile = join(configDir, "github/acme/widget");
+	prepare?.(tokenFile);
 	try {
-		const child = spawn(process.execPath, [join(repoRoot, "bin/pi-sbx.js"), "github-setup"], {
+		const command = [process.execPath, join(repoRoot, "bin/pi-sbx.js"), "github-setup"];
+		const [file, ...args] = tty ? ["script", "-qec", command.map((a) => `'${a}'`).join(" "), "/dev/null"] : command;
+		const child = spawn(file, args, {
 			cwd,
-			env: { PATH: `${binDir}:${process.env.PATH}`, HOME: home, PI_SBX_CONFIG_DIR: configDir, PI_SBX_GITHUB_API: github.url },
+			env: { PATH: `${binDir}:${process.env.PATH}`, HOME: home, PI_SBX_CONFIG_DIR: configDir, PI_SBX_GITHUB_API: api ?? github.url },
+			// A terminal never sends EOF: a key that is not handled would otherwise hang the test.
+			...(tty && { timeout: 10_000 }),
 		});
 		let stdout = "";
 		let stderr = "";
-		child.stdout.on("data", (d) => (stdout += d));
+		child.stdout.on("data", (d) => {
+			stdout += d;
+			// Typed only once raw mode is on (it is set before the prompt is written), as a user would.
+			if (tty && stdout.includes("Paste the token") && input) child.stdin.write(input), (input = "");
+		});
 		child.stderr.on("data", (d) => (stderr += d));
-		child.stdin.end(input);
+		if (!tty) child.stdin.end(input);
 		const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
 		const opened = existsSync(openedLog) ? readFileSync(openedLog, "utf8").trim().split("\n") : [];
-		return { status, stdout, stderr, tokenFile: join(configDir, "github/acme/widget"), opened, requests: github.requests };
+		return { status, stdout, stderr, tokenFile, opened, requests: github.requests };
 	} finally {
 		github.close();
 	}
@@ -165,4 +189,40 @@ test("an empty token is refused", async () => {
 	assert.notEqual(r.status, 0);
 	assert.equal(existsSync(r.tokenFile), false);
 	assert.deepEqual(r.requests, []);
+});
+
+test("the token replaces an existing file atomically: owner-only, never written through a symlink", async () => {
+	const elsewhere = join(tempDir("elsewhere"), "victim");
+	writeFileSync(elsewhere, "untouched\n", { mode: 0o644 });
+	for (const prepare of [
+		(file: string) => (mkdirSync(join(file, ".."), { recursive: true }), writeFileSync(file, "old\n", { mode: 0o644 })),
+		(file: string) => (mkdirSync(join(file, ".."), { recursive: true }), symlinkSync(elsewhere, file)),
+	]) {
+		const r = await runSetup(`${TOKEN}\n`, fullToken, undefined, { prepare });
+		assert.equal(r.status, 0, r.stderr);
+		assert.ok(lstatSync(r.tokenFile).isFile());
+		assert.equal(statSync(r.tokenFile).mode & 0o777, 0o600);
+		assert.equal(readFileSync(r.tokenFile, "utf8").trim(), TOKEN);
+		assert.equal(readFileSync(elsewhere, "utf8"), "untouched\n");
+	}
+});
+
+test("a GitHub API URL that is not https (other than localhost) is refused before the token is sent", async () => {
+	const r = await runSetup(`${TOKEN}\n`, fullToken, undefined, { api: "http://example.invalid" });
+	assert.notEqual(r.status, 0);
+	assert.match(r.stderr, /https/);
+	assert.equal(existsSync(r.tokenFile), false);
+});
+
+test("on a terminal, Enter submits the token, and Ctrl-D or Ctrl-C aborts without saving", async () => {
+	const ok = await runSetup(`${TOKEN}\r`, fullToken, undefined, { tty: true });
+	assert.equal(ok.status, 0, ok.stdout);
+	assert.equal(readFileSync(ok.tokenFile, "utf8").trim(), TOKEN);
+	assert.ok(!ok.stdout.includes(TOKEN), "not echoed");
+	for (const key of ["\u0004", "\u0003"]) {
+		const r = await runSetup(`${TOKEN}${key}`, fullToken, undefined, { tty: true });
+		assert.notEqual(r.status, 0, JSON.stringify(key));
+		assert.equal(existsSync(r.tokenFile), false, JSON.stringify(key));
+		assert.deepEqual(r.requests, [], JSON.stringify(key));
+	}
 });

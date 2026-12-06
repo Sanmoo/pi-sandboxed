@@ -1,7 +1,8 @@
 // `pi-sbx github-setup`: creates the repository's fine-grained token with the user, checks it, then saves it.
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { type GithubRepo, githubRepo, githubTokenFile } from "./github.ts";
 
 /** Permissions the token page is prefilled with (spike #3); metadata: read is implied. */
@@ -37,7 +38,12 @@ export function tokenPageUrl({ owner, repo }: GithubRepo): string {
 
 /** Problems with `token` for `repo` (empty when it may be saved). */
 export async function checkToken(token: string, { owner, repo }: GithubRepo): Promise<string[]> {
-	const base = `${process.env.PI_SBX_GITHUB_API || "https://api.github.com"}/repos/${owner}/${repo}`;
+	const api = new URL(process.env.PI_SBX_GITHUB_API || "https://api.github.com");
+	// Plain http only for a local fake (tests): anywhere else the token would cross the network in clear.
+	if (api.protocol !== "https:" && !(api.protocol === "http:" && ["localhost", "127.0.0.1"].includes(api.hostname))) {
+		throw new Error(`PI_SBX_GITHUB_API must be an https: URL, got ${api.origin}`);
+	}
+	const base = `${api.href.replace(/\/$/, "")}/repos/${owner}/${repo}`;
 	const call = async (method: string, path: string, body?: object) => {
 		const res = await fetch(base + path, {
 			method,
@@ -72,10 +78,12 @@ export async function checkToken(token: string, { owner, repo }: GithubRepo): Pr
 
 class TokenError extends Error {}
 
-/** Reads one line from stdin without echo on a terminal; piped input is read as-is. */
+/** Reads one line from stdin without echo on a terminal; piped input is read as-is. Ctrl-C or Ctrl-D cancels. */
 function readSecret(prompt: string): Promise<string> {
-	process.stdout.write(prompt);
 	const stdin = process.stdin;
+	// Raw before the prompt, so nothing typed after it is echoed.
+	if (stdin.isTTY) stdin.setRawMode(true);
+	process.stdout.write(prompt);
 	return new Promise((resolve, reject) => {
 		let input = "";
 		const done = (error?: Error) => {
@@ -88,13 +96,12 @@ function readSecret(prompt: string): Promise<string> {
 		};
 		const onData = (chunk: string) => {
 			for (const char of chunk) {
-				if (char === "\u0003") return done(new Error("cancelled"));
+				if (char === "\u0003" || char === "\u0004") return done(new Error("cancelled; nothing saved"));
 				if (char === "\r" || char === "\n") return done();
 				if (char === "\u007f" || char === "\b") input = input.slice(0, -1);
 				else input += char;
 			}
 		};
-		if (stdin.isTTY) stdin.setRawMode(true);
 		stdin.setEncoding("utf8");
 		stdin.on("data", onData);
 		stdin.on("end", done);
@@ -130,8 +137,15 @@ export async function githubSetup(): Promise<number> {
 	const file = githubTokenFile(repo);
 	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	chmodSync(dirname(file), 0o700);
-	writeFileSync(file, `${token}\n`, { mode: 0o600 });
-	chmodSync(file, 0o600);
+	// Created owner-only and exclusively ("wx": never through a symlink), then renamed over the old file in one step.
+	const temp = join(dirname(file), `.tmp-${randomUUID()}`);
+	try {
+		writeFileSync(temp, `${token}\n`, { mode: 0o600, flag: "wx" });
+		renameSync(temp, file);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
 	console.log(`Token for ${name} saved in ${file}.`);
 	return 0;
 }
