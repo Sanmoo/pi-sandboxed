@@ -107,6 +107,18 @@ test("the project carry asks, showing the list; an accepted list is not asked ag
 	assert.equal(grown.failure, undefined);
 });
 
+test("a list that only loses paths from an accepted one is not asked again", async () => {
+	const adapter = createTempDirAdapter();
+	const cwd = repository({ carry: [".env", ".codegraph"] });
+	const config = userConfig();
+	assert.equal((await open(adapter, cwd, config, { answers: [true] })).prompts.length, 1);
+
+	writeProject(cwd, { carry: [".codegraph"] });
+	const shrunk = await open(adapter, cwd, config);
+	assert.deepEqual(shrunk.prompts, []);
+	assert.equal(shrunk.failure, undefined);
+});
+
 test("refusing the project carry does not open the session, creates nothing and is recorded", async () => {
 	const adapter = createTempDirAdapter();
 	const cwd = repository({ carry: [".env"] });

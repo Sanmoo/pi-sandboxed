@@ -22,28 +22,48 @@ export async function requireAdapterConsent(ctx: ExtensionContext, profile: Reso
 	await requireConsent(ctx, `adapter:${profile.adapterName}`, `the ${profile.adapterName} adapter`, `Profile "${profile.name}" ${risk}.`);
 }
 
-/** Asks before the project's `carry` enters a new Sandbox; a list with a path not yet allowed asks again. */
+/** Asks before the project's `carry` enters a new Sandbox; a list within one already allowed does not ask, one with a new path does. */
 export async function requireCarryConsent(ctx: ExtensionContext, carry: string[] | undefined): Promise<void> {
 	if (!carry?.length) return;
 	const paths = [...new Set(carry)].sort();
+	const allowedBefore = (saved: Record<string, boolean>) =>
+		Object.entries(saved).some(([subject, allowed]) => allowed && subject.startsWith("carry:") && paths.every((path) => carriedIn(subject).includes(path)));
 	await requireConsent(
 		ctx,
 		`carry:${JSON.stringify(paths)}`,
 		`the carry list ${paths.join(", ")}`,
 		"These ignored files are copied into every new Sandbox, which may be remote.",
+		allowedBefore,
 	);
+}
+
+/** The paths of a saved `carry:[...]` subject; none when it was edited into something else. */
+function carriedIn(subject: string): unknown[] {
+	try {
+		const paths = JSON.parse(subject.slice("carry:".length));
+		return Array.isArray(paths) ? paths : [];
+	} catch {
+		return [];
+	}
 }
 
 /**
  * Resolves when the user allows `subject` for the repository of `ctx.cwd`: from a saved decision, else by asking.
+ * Without a saved decision for `subject`, `implied` may allow it from the repository's other saved decisions.
  * A refusal (now or saved) or a missing interactive UI throws, naming how to allow it.
  */
-export async function requireConsent(ctx: ExtensionContext, subject: string, what: string, details: string): Promise<void> {
+export async function requireConsent(
+	ctx: ExtensionContext,
+	subject: string,
+	what: string,
+	details: string,
+	implied?: (saved: Record<string, boolean>) => boolean,
+): Promise<void> {
 	const root = realpathSync(repositoryRoot(ctx.cwd));
 	const file = join(configDir(), "consent.json");
 	const decisions = readDecisions(file);
 	const howToAllow = `set ${JSON.stringify(subject)}: true under "${root}" in ${file}`;
-	let allowed = decisions[root]?.[subject];
+	let allowed = decisions[root]?.[subject] ?? (implied?.(decisions[root] ?? {}) || undefined);
 	if (allowed === undefined) {
 		if (!ctx.hasUI) throw new Error(`${root} chooses ${what}, which needs your consent: run pi-sbx interactively to answer, or ${howToAllow}`);
 		allowed = await ctx.ui.confirm(
