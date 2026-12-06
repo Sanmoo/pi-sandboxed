@@ -24,10 +24,12 @@ const REMOTES = ".git/pi-sbx-remotes";
 const remotesNow = "git for-each-ref --format='%(objectname) %(refname)' refs/remotes";
 
 // Lists the branches that moved since their sync baseline (`refs/pi-sbx/synced/<branch>`, set by the checkout copy)
-// and bundles those with commits the host lacks. A change in remote-tracking refs means the turn pushed.
+// and bundles those with commits the host lacks. A change in remote-tracking refs means the turn pushed; `uncommitted`
+// feeds the ownership registry (ADR-0010).
 const REPORT = `
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 rm -f ${BUNDLE}
+[ -z "$(git status --porcelain)" ] || echo uncommitted
 [ "$(${remotesNow})" = "$(cat ${REMOTES} 2>/dev/null)" ] || echo pushed
 new=()
 while read -r sha branch; do
@@ -46,6 +48,7 @@ export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionCont
 	const temp = mkdtempSync(join(tmpdir(), "pi-sbx-sync-"));
 	try {
 		const report = (await exec(sandbox, ctx, REPORT)).split("\n");
+		sandbox.recordTurn(ctx, report.includes("uncommitted"));
 		const moved = await movedBranches(report);
 		const pushed = report.includes("pushed");
 		const prefix = `refs/sbx/${ctx.sessionManager.getSessionId()}/`;

@@ -1,4 +1,4 @@
-// The Sandbox across runs: its record in the session, reattaching it on resume, and pruning stopped ones.
+// The Sandbox across runs: its record in the session and reattaching it on resume.
 import { readFileSync } from "node:fs";
 import type { SandboxAdapter } from "./adapter.ts";
 import { type SetupLog, step } from "./setup.ts";
@@ -63,28 +63,4 @@ export function lostStateNotice(record: SandboxRecord, why: string): string {
 		"so its state was lost: a new Sandbox was created from the current checkout. " +
 		"Anything installed or changed only inside the old Sandbox must be redone."
 	);
-}
-
-/** Destroys the stopped Sandboxes of every adapter; an adapter that cannot list is skipped. Returns the failures. */
-export async function prune(adapters: Record<string, SandboxAdapter>, log: (line: string) => void): Promise<number> {
-	let failures = 0;
-	for (const [name, adapter] of Object.entries(adapters)) {
-		let sandboxes;
-		try {
-			sandboxes = await adapter.list();
-		} catch (error) {
-			log(`${name}: skipped (${error instanceof Error ? error.message : String(error)})`);
-			continue;
-		}
-		for (const { id } of sandboxes.filter((s) => s.state === "stopped")) {
-			try {
-				await adapter.destroy(id);
-				log(`${name}: removed ${id}`);
-			} catch (error) {
-				failures++;
-				log(`${name}: failed to remove ${id}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
-	}
-	return failures;
 }

@@ -3,12 +3,14 @@
 import { writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CostEstimateNotPermittedError, type SandboxAdapter } from "./adapter.ts";
+import { CostEstimateNotPermittedError, formatCost, type SandboxAdapter } from "./adapter.ts";
 import { requireAdapterConsent, requireCarryConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { IdleStop } from "./idle.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
+import { repositoryRoot } from "./environment.ts";
+import { type RegistryEntry, updateEntry } from "./registry.ts";
 import { type ProfileRequest, type ResolvedProfile, resolveProfile } from "./profile.ts";
 import { openSandbox, setupLog } from "./setup.ts";
 
@@ -146,7 +148,10 @@ export class SandboxConnection {
 			this.sandbox = parentId === undefined ? await this.open(ctx) : this.parentSandbox(ctx, parentId);
 			this.adapterName = this.sandbox.adapterName;
 			this.profile = this.sandbox.profile;
-			if (this.owned) this.attach(ctx, this.sandbox);
+			if (this.owned) {
+				this.attach(ctx, this.sandbox);
+				this.register(ctx, this.sandbox);
+			}
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
 			if (this.owned) this.watchCost(ctx);
@@ -241,9 +246,34 @@ export class SandboxConnection {
 		log(`pi-sbx · ${notice}`, "warning");
 		this.tell?.(notice);
 		this.attach(ctx, sandbox);
+		this.register(ctx, sandbox);
 		this.unwatchCost();
 		this.watchCost(ctx);
 		this.setStatus(ctx, "running");
+	}
+
+	/** Records in the ownership registry that this session attached the Sandbox and this `pi` holds it. */
+	private register(ctx: ExtensionContext, sandbox: SandboxHandle) {
+		this.updateRegistry(ctx, sandbox, (entry) => {
+			const session = { id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() };
+			// The latest to attach last: the one `prune` names as holding it.
+			entry.sessions = [...entry.sessions.filter((s) => s.id !== session.id), session];
+			entry.pid = process.pid;
+		});
+	}
+
+	/** The root's registry entry, best-effort: a failure only warns (prune then sees less). */
+	private updateRegistry(ctx: ExtensionContext, sandbox: SandboxHandle, change: (entry: RegistryEntry) => void) {
+		try {
+			updateEntry(sandbox.adapterName, sandbox.id, repositoryRoot(ctx.cwd), change);
+		} catch (error) {
+			setupLog(ctx)(`pi-sbx · could not update the Sandbox registry: ${error instanceof Error ? error.message : String(error)}`, "warning");
+		}
+	}
+
+	/** After a turn of the root: whether it left uncommitted changes in the Sandbox (undefined: unknown). */
+	recordTurn(ctx: ExtensionContext, uncommitted: boolean | undefined): void {
+		if (this.owned && this.sandbox) this.updateRegistry(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
 	}
 
 	private keepAlive(ctx: ExtensionContext, sandbox: SandboxHandle) {
@@ -388,7 +418,7 @@ export class SandboxConnection {
 		// Straight to the adapter: the provider's figures need no running Sandbox, so an idle-stopped one stays stopped.
 		const refresh = () =>
 			adapter.costEstimate!(id).then(
-				(usd) => this.showCost(ctx, usd === undefined ? undefined : usd < 0.01 ? "<$0.01" : `~$${usd.toFixed(2)}`),
+				(usd) => this.showCost(ctx, usd === undefined ? undefined : formatCost(usd)),
 				(error) => {
 					// Any other failure keeps the last figure.
 					if ((error as { code?: string } | undefined)?.code !== CostEstimateNotPermittedError.CODE || !this.costTimer) return;
@@ -430,6 +460,7 @@ export class SandboxConnection {
 		this.sandbox = undefined;
 		this.failure = new Error("the session has shut down");
 		if (!this.owned || !sandbox) return;
+		this.updateRegistry(ctx, sandbox, (entry) => delete entry.pid);
 		// Already stopped for inactivity.
 		if (await sandbox.idle?.close()) return;
 		try {

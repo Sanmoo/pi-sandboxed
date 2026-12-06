@@ -5,6 +5,7 @@ import { copyFileSync, readdirSync, readFileSync, symlinkSync, writeFileSync } f
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { createExtension } from "../../src/index.ts";
+import { readEntry } from "../../src/registry.ts";
 import { git, makeRepo } from "../helpers/git-repo.ts";
 import { githubConfigDir, TOKEN } from "../helpers/github.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
@@ -63,6 +64,9 @@ test("each turn's new commits land in sbx/<session>/<branch>, incrementally, lea
 
 		await h.callTool("bash", { command: "true" });
 		assert.equal(bundles.length, 2, "nothing new, nothing transferred");
+		assert.equal(readEntry("double", "sbx-1")?.uncommitted, false, "the registry records a clean turn");
+		await h.callTool("bash", { command: "echo draft > draft.txt" });
+		assert.equal(readEntry("double", "sbx-1")?.uncommitted, true, "and one that left uncommitted changes");
 
 		assert.equal(git(h.cwd, "rev-parse", "HEAD"), hostHead, "the user's branch is untouched");
 		assert.equal(git(h.cwd, "branch", "--show-current"), "feat");
