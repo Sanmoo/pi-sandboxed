@@ -98,6 +98,23 @@ test("-P, --profile and --profile= reach the extension as PI_SBX_PROFILE and are
 	const missing = runPiSbx(["-P"]);
 	assert.notEqual(missing.status, 0);
 	assert.match(missing.stderr, /^pi-sbx: --profile needs a value/m);
+	for (const args of [["--profile="], ["-P", ""], ["--adapter="]]) {
+		const empty = runPiSbx(args);
+		assert.notEqual(empty.status, 0, args.join(" "));
+		assert.equal(empty.pi, undefined);
+		assert.match(empty.stderr, /^pi-sbx: --(profile|adapter) needs a value/m);
+	}
+});
+
+test("PI_SBX_ADAPTER and PI_SBX_PROFILE from the caller's environment never reach pi; only typed flags do", () => {
+	const r = runPiSbx([], { env: { PI_SBX_ADAPTER: "daytona", PI_SBX_PROFILE: "remote" } });
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.pi?.env.PI_SBX_ADAPTER, undefined);
+	assert.equal(r.pi?.env.PI_SBX_PROFILE, undefined);
+	const typed = runPiSbx(["-P", "tools"], { env: { PI_SBX_ADAPTER: "daytona" } });
+	assert.equal(typed.status, 0, typed.stderr);
+	assert.equal(typed.pi?.env.PI_SBX_PROFILE, "tools");
+	assert.equal(typed.pi?.env.PI_SBX_ADAPTER, undefined);
 });
 
 test("-P together with --adapter ends with an error, without starting pi", () => {

@@ -41,9 +41,11 @@ function parseArgs(args: string[]): { flags: Record<string, string>; rest: strin
 		const name = aliases[args[i]] ?? typed;
 		if (booleanFlags.includes(args[i])) flags[args[i]] = "1";
 		else if (!valueFlags.includes(name)) rest.push(args[i]);
-		else if (inline !== undefined) flags[name] = inline;
-		else if (i + 1 < args.length) flags[name] = args[++i];
-		else throw new Error(`${name} needs a value`);
+		else {
+			const value = inline ?? args[++i];
+			if (!value) throw new Error(`${name} needs a value`);
+			flags[name] = value;
+		}
 	}
 	return { flags, rest };
 }
@@ -68,8 +70,9 @@ export async function main(args: string[]): Promise<number> {
 		...process.env,
 		PI_SBX: "1",
 		// What was typed; the extension resolves the Sandbox profile and adapter from them and the project config.
-		...(adapter && { PI_SBX_ADAPTER: adapter }),
-		...(flags["--profile"] && { PI_SBX_PROFILE: flags["--profile"] }),
+		// Always set or cleared, so values inherited from the caller's environment never leak through.
+		PI_SBX_ADAPTER: adapter,
+		PI_SBX_PROFILE: flags["--profile"],
 		// The extension, not the launcher, builds the image.
 		PI_SBX_REBUILD: flags["--rebuild"],
 		// Replace a resumed session's Sandbox; the extension decides whether a resume needs it.
