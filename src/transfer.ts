@@ -59,7 +59,7 @@ async function upload(sandbox: SandboxConnection, ctx: ExtensionContext, source:
 	const name = basename(source);
 	if (!name) throw new Error(`Refusing to upload ${source}`);
 	await access(source, constants.R_OK);
-	const tar = spawn("tar", ["-c", "-C", dirname(source), "-f", "-", name], { stdio: ["ignore", "pipe", "pipe"] });
+	const tar = spawn("tar", ["-c", "-C", dirname(source), "-f", "-", "--", name], { stdio: ["ignore", "pipe", "pipe"] });
 	let stderr = "";
 	tar.stderr.on("data", (d: Buffer) => (stderr += d));
 	const exited = once(tar, "close");

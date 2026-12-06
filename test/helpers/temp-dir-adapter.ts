@@ -102,7 +102,7 @@ export function createTempDirAdapter(name = "double"): TempDirAdapter {
 		async receive(id, source) {
 			requireRunning(id);
 			const path = hostPath(id, source);
-			const child = spawn("tar", ["-c", "-C", dirname(path), "-f", "-", basename(path)], {
+			const child = spawn("tar", ["-c", "-C", dirname(path), "-f", "-", "--", basename(path)], {
 				stdio: ["ignore", "pipe", "inherit"],
 			});
 			return child.stdout;
