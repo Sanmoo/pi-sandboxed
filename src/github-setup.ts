@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { type GithubRepo, githubRepo, githubTokenFile } from "./github.ts";
 
 /** Permissions the token page is prefilled with (spike #3); metadata: read is implied. */
-const PERMISSIONS = { contents: "write", pull_requests: "write", actions: "write", workflows: "write", checks: "read" };
+const PERMISSIONS = { contents: "write", pull_requests: "write", issues: "write", actions: "write", workflows: "write", checks: "read" };
 
 /**
  * One request per permission that needs it and changes nothing: an invalid body, run 0 or a read. GitHub answers
@@ -19,6 +19,7 @@ const PROBES: { permission: keyof typeof PERMISSIONS; method: string; path: stri
 	// The contents API also needs contents: write, so it is probed only once that is known to be present.
 	{ permission: "workflows", method: "PUT", path: "/contents/.github/workflows/pi-sbx-probe.yml", body: {} },
 	{ permission: "pull_requests", method: "POST", path: "/pulls", body: {} },
+	{ permission: "issues", method: "POST", path: "/issues", body: {} },
 	{ permission: "actions", method: "POST", path: "/actions/runs/0/rerun" },
 	// `gh pr checks`; readable without it on a public repository, where the probe passes as well.
 	{ permission: "checks", method: "GET", path: "/commits/HEAD/check-runs" },
@@ -28,7 +29,7 @@ const PROBES: { permission: keyof typeof PERMISSIONS; method: string; path: stri
 export function tokenPageUrl({ owner, repo }: GithubRepo): string {
 	const params = new URLSearchParams({
 		name: `pi-sbx ${repo}`.slice(0, 40),
-		description: `pi-sbx: push and pull requests from the Sandbox for ${owner}/${repo}`,
+		description: `pi-sbx: push, pull requests and issues from the Sandbox for ${owner}/${repo}`,
 		target_name: owner,
 		expires_in: "90",
 		...PERMISSIONS,
