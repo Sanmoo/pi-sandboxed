@@ -94,7 +94,7 @@ export function sandboxWriteTool(sandbox: SandboxConnection) {
 }
 
 export function sandboxEditTool(sandbox: SandboxConnection) {
-	return overBuiltin(
+	const tool = overBuiltin(
 		sandbox,
 		createEditToolDefinition,
 		(r): EditOperations => ({
@@ -103,6 +103,13 @@ export function sandboxEditTool(sandbox: SandboxConnection) {
 			writeFile: (path, content) => r.writeFile(path, content),
 		}),
 	);
+	const { renderCall } = tool;
+	return {
+		...tool,
+		// Pi previews the diff from the host's file once the args are complete: missing or stale there, it flashes as an
+		// error until the result's diff replaces it. A preview read from the Sandbox could race the edit itself, so none.
+		renderCall: (args, theme, context) => renderCall!(args, theme, Object.create(context, { argsComplete: { value: false } })),
+	} satisfies typeof tool;
 }
 
 export function sandboxLsTool(sandbox: SandboxConnection) {

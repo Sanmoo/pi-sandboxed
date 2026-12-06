@@ -210,3 +210,27 @@ test("bash names a binary missing from the Sandbox, and leaves other results unc
 		assert.equal((await h.callTool("bash", { command: "echo fine" })).text.trim(), "fine");
 	});
 });
+
+test("edit's call header never flashes as an error from a preview of the host's file", async () => {
+	await withSandbox(async (h, adapter, id) => {
+		put(adapter, id, "/workspace/only-in-sandbox.txt", "echo old\n");
+		const edit = h.session.getToolDefinition("edit")!;
+		const bgs: string[] = [];
+		const theme = { fg: (_c: string, t: string) => t, bg: (c: string, t: string) => (bgs.push(c), t), bold: (t: string) => t };
+		const invalidated = Promise.withResolvers<void>();
+		const context = {
+			args: { path: "only-in-sandbox.txt", edits: [{ oldText: "old", newText: "new" }] },
+			toolCallId: "t1", invalidate: () => invalidated.resolve(), lastComponent: undefined, state: {}, cwd: h.cwd,
+			executionStarted: false, argsComplete: true, isPartial: false, expanded: false, showImages: false,
+			isError: false, durationMs: undefined, outputPad: 1,
+		};
+		const render = () => {
+			bgs.length = 0;
+			(edit.renderCall!(context.args, theme as never, context as never) as { render(w: number): readonly string[] }).render(80);
+			return bgs.at(-1);
+		};
+		render();
+		await Promise.race([invalidated.promise, new Promise((r) => setTimeout(r, 300))]);
+		assert.equal(render(), "toolPendingBg", "no preview from the host; the result brings the diff");
+	});
+});
