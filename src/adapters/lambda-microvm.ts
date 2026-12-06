@@ -24,7 +24,7 @@ import type {
 } from "@aws-sdk/client-lambda-microvms";
 import type { DeleteObjectRequest, PutObjectCommandInput } from "@aws-sdk/client-s3";
 import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
-import { configDir } from "../config.ts";
+import { configDir, type LambdaMicrovmConfig } from "../config.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { zip } from "../zip.ts";
 import { ADAPTER_LABEL } from "./docker.ts";
@@ -56,14 +56,6 @@ const TOKEN_MINUTES = 60;
 const TOKEN_REFRESH_MS = 50 * 60_000;
 const GONE_STATES = ["TERMINATING", "TERMINATED"];
 const STOPPED_STATES = ["SUSPENDED"];
-
-/** The user's `lambdaMicrovm` config block, written by `pi-sbx lambda-microvm-setup`. */
-export interface LambdaMicrovmConfig {
-	region: string;
-	bucket: string;
-	buildRoleArn: string;
-	architecture: "arm64" | "x86_64";
-}
 
 /** The part of `@aws-sdk/client-lambda-microvms`' `LambdaMicrovms` this adapter uses (tests pass a double). */
 export interface MicrovmsClient {

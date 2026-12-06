@@ -18,9 +18,9 @@ import type {
 import {
 	createLambdaMicrovmAdapter,
 	type LambdaMicrovmClients,
-	type LambdaMicrovmConfig,
 	RUNNER_SOURCE,
 } from "../../src/adapters/lambda-microvm.ts";
+import type { LambdaMicrovmConfig } from "../../src/config.ts";
 import { lateTrailingStream } from "../helpers/adapter-conformance.ts";
 import { tempDir } from "../helpers/temp.ts";
 
