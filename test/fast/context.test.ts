@@ -16,13 +16,17 @@ function configWithAppend(text: string) {
 	return dir;
 }
 
-/** A bin dir holding only `tools` (symlinks to the host's), so the double's Sandbox sees exactly those. */
-function binWith(tools: string[]) {
+/**
+ * A bin dir holding only `tools` (symlinks to the host's) plus `stubs` (empty executables, so detecting an
+ * optional CLI does not need it installed on the host), so the double's Sandbox sees exactly those.
+ */
+function binWith(tools: string[], stubs: string[] = []) {
 	const dir = tempDir("bin");
 	for (const tool of tools) {
 		const target = execFileSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
 		symlinkSync(target, join(dir, tool));
 	}
+	for (const stub of stubs) writeFileSync(join(dir, stub), "#!/bin/sh\n", { mode: 0o755 });
 	return dir;
 }
 
@@ -53,7 +57,7 @@ test("sandbox mode: the context block names the Sandbox, adapter, detected optio
 			PI_SBX: "1",
 			PI_SBX_ADAPTER: "double",
 			PI_SBX_CONFIG_DIR: configWithAppend(APPENDED),
-			PATH: binWith(["sh", "bash", "git", "tar", "find", "grep", "rg"]),
+			PATH: binWith(["sh", "bash", "git", "tar", "find", "grep"], ["rg"]),
 		},
 	});
 	try {
