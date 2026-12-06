@@ -1,6 +1,9 @@
 // The `daytona` Sandbox adapter: a remote Sandbox on Daytona v2 (ADR-0004), from an image built out of the Sandbox
 // environment, operated through the Daytona SDK. The API key is read from the host's DAYTONA_API_KEY and only ever
 // given to the SDK client and the Daytona API.
+//
+// Portions derived from @daytona/pi (https://github.com/daytona/integrations), Copyright Daytona Platforms Inc.
+// SPDX-License-Identifier: Apache-2.0. Modified for pi-sandboxed; see NOTICE.
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

@@ -15,7 +15,9 @@
     "bin",
     "environment",
     "environment-dockerd",
-    "src"
+    "src",
+    "LICENSES",
+    "NOTICE"
   ],
   "engines": {
     "node": ">=22.18"

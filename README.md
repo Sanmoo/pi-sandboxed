@@ -63,3 +63,7 @@ npm run test:slow  # slow tier: real adapters (Docker)
 npm run test:daytona  # opt-in, outside the gate: the daytona adapter against the real API (needs DAYTONA_API_KEY; costs money)
 npm run typecheck
 ```
+
+## License notices
+
+`src/adapters/daytona.ts` contains code derived from `@daytona/pi` (Apache-2.0); see `NOTICE` and `LICENSES/Apache-2.0.txt`.
