@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDaytonaAdapter } from "./adapters/daytona.ts";
+import { createDaytonaAdapter, daytonaApiKey } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { githubSetup } from "./github-setup.ts";
 import { prune } from "./lifecycle.ts";
@@ -17,7 +17,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 		const adapters = {
 			docker: createDockerAdapter(),
 			"docker-dind": createDockerDindAdapter(),
-			...(process.env.DAYTONA_API_KEY && { daytona: createDaytonaAdapter() }),
+			...(daytonaApiKey() && { daytona: createDaytonaAdapter() }),
 		};
 		const failures = await prune(adapters, (line) => console.log(line));
 		return failures ? 1 : 0;

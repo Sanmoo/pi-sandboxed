@@ -1,18 +1,22 @@
 // The daytona adapter against the real Daytona API: Seam 2 conformance suite plus dockerd. Opt-in and outside the
-// gate (`npm run test:daytona`): it needs DAYTONA_API_KEY, costs money and skips without the key.
+// gate (`npm run test:daytona`): it needs a Daytona API key (DAYTONA_API_KEY or the user's key file), costs money and
+// skips without the key.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Daytona } from "@daytona/sdk";
-import { createDaytonaAdapter } from "../../src/adapters/daytona.ts";
+import { createDaytonaAdapter, daytonaApiKey } from "../../src/adapters/daytona.ts";
 import { BUILTIN_DOCKERD_ENVIRONMENT, environmentKey } from "../../src/environment.ts";
 import { sandboxAdapterConformance } from "../helpers/adapter-conformance.ts";
 import { tempDir } from "../helpers/temp.ts";
 
-if (!process.env.DAYTONA_API_KEY) {
-	test("daytona adapter (real API)", { skip: "DAYTONA_API_KEY is not set" }, () => {});
+// Read before the config dir is replaced below, so the user's key file still counts.
+const key = daytonaApiKey();
+if (key) process.env.DAYTONA_API_KEY = key;
+if (!key) {
+	test("daytona adapter (real API)", { skip: "no Daytona API key (DAYTONA_API_KEY or key file)" }, () => {});
 } else {
 	// The default idle interval, not the user's config.
 	process.env.PI_SBX_CONFIG_DIR = tempDir("config");
