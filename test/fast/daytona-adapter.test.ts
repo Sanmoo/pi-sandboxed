@@ -1,7 +1,7 @@
 // The daytona adapter over a double of the Daytona SDK v2: image, region, labels, dockerd, credentials and refusal
 // without a key.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
@@ -13,6 +13,8 @@ import { startSeam1 } from "../helpers/seam1.ts";
 import { tempDir } from "../helpers/temp.ts";
 
 const KEY = "dtn_secret_key_for_tests";
+// Never the user's own config file.
+process.env.PI_SBX_CONFIG_DIR = tempDir("config");
 
 interface FakeSandbox {
 	id: string;
@@ -51,6 +53,8 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 		construct?: () => void;
 		run?: (command: string) => { exitCode?: number; output: string } | undefined;
 		dockerState?: string;
+		start?: () => void;
+		heartbeat?: () => void;
 	} = {};
 	const calls: { method: string; args: unknown[] }[] = [];
 	const record = (method: string, ...args: unknown[]) => calls.push({ method, args });
@@ -73,7 +77,21 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 			record("refreshData", sb.id);
 			if (!sandboxes.has(sb.id)) throw apiError(`sandbox ${sb.id} not found`, 404, "NOT_FOUND");
 		},
-		start: async () => void (record("start", sb.id), (sb.state = "started")),
+		start: async () => {
+			record("start", sb.id);
+			hooks.start?.();
+			sb.state = "started";
+		},
+		updateLifecyclePolicy: async (options: Record<string, unknown>) => {
+			record("updateLifecyclePolicy", sb.id, options);
+			hooks.heartbeat?.();
+			return {};
+		},
+		resetIdleTimer: async () => {
+			record("resetIdleTimer", sb.id);
+			hooks.heartbeat?.();
+			return {};
+		},
 		stop: async () => void (record("stop", sb.id), (sb.state = "stopped")),
 		delete: async () => void (record("delete", sb.id), sandboxes.delete(sb.id)),
 		docker: {
@@ -204,6 +222,20 @@ async function withKey<T>(value: string | undefined, fn: () => Promise<T>): Prom
 	} finally {
 		if (saved === undefined) delete process.env.DAYTONA_API_KEY;
 		else process.env.DAYTONA_API_KEY = saved;
+	}
+}
+
+/** Lets pending promise callbacks (a heartbeat's SDK calls) run. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Runs `fn` with `config` as the pi-sbx config file. */
+async function withConfig<T>(config: unknown, fn: () => Promise<T>): Promise<T> {
+	const file = join(process.env.PI_SBX_CONFIG_DIR!, "config.json");
+	writeFileSync(file, JSON.stringify(config));
+	try {
+		return await fn();
+	} finally {
+		rmSync(file);
 	}
 }
 
@@ -349,8 +381,10 @@ test("daytona: create runs as root in the image's region with labels and a wall-
 		assert.equal(options.user, "root");
 		assert.equal(options.persistent, true, "stop and start need a persistent Sandbox");
 		assert.deepEqual(options.labels, { "pi-sandboxed.adapter": "daytona", run: "r1" });
-		const lifecycle = options.lifecyclePolicy as { timeoutSeconds: number; onTimeout: string };
-		assert.ok(lifecycle.timeoutSeconds >= 8 * 3600, "a session is not cut off mid-way");
+		const lifecycle = options.lifecyclePolicy as Record<string, unknown>;
+		assert.equal(lifecycle.idleExpirySeconds, 600, "idle stop after 10 minutes by default");
+		assert.equal(lifecycle.onIdleTimeout, "stop");
+		assert.ok((lifecycle.timeoutSeconds as number) > 600, "the wall clock is a backstop behind idle stop");
 		assert.equal(lifecycle.onTimeout, "stop");
 		assert.equal(double.of("docker.waitUntilReady").length, 1, "dockerd is ready after create");
 
@@ -399,15 +433,124 @@ test("daytona: every command gets an explicit cwd; exec passes env to the SDK, n
 	});
 });
 
-test("daytona: exec on a Sandbox that is not started fails instead of running", async () => {
+test("daytona: exec, send and receive on a stopped Sandbox start it again and wait for dockerd before running", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		for (const operation of [
+			() => adapter.exec(id, "echo hi", { cwd: "/" }),
+			() => adapter.send(id, Readable.from([Buffer.from("tar")]), "/workspace/in"),
+			() => adapter.receive(id, "/workspace/in"),
+		]) {
+			// Idle stop happened while the session was open.
+			double.sandboxes.get(id)!.state = "stopped";
+			const before = double.calls.length;
+			await operation();
+			const order = double.calls.slice(before).map((c) => c.method).filter((m) => ["start", "docker.waitUntilReady", "run"].includes(m));
+			assert.deepEqual(order.slice(0, 3), ["start", "docker.waitUntilReady", "run"], "resumed before anything runs");
+			assert.equal(order.filter((m) => m === "start").length, 1);
+		}
+	});
+});
+
+test("daytona: a stopped Sandbox that cannot be resumed fails the operation and runs nothing", async () => {
 	await withKey(KEY, async () => {
 		const double = sdkDouble();
 		const adapter = adapterOf(double);
 		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
 		await adapter.stop(id);
+		double.hooks.start = () => {
+			throw new Error("no capacity");
+		};
 		const before = double.of("run").length;
-		await assert.rejects(adapter.exec(id, "true", { cwd: "/" }), /is stopped/);
+		await assert.rejects(adapter.exec(id, "true", { cwd: "/" }), /is stopped.*no capacity/);
+		await assert.rejects(adapter.send(id, Readable.from([Buffer.from("tar")]), "/x"), /no capacity/);
 		assert.equal(double.of("run").length, before);
+	});
+});
+
+test("daytona: idle stop and the wall-clock backstop follow daytonaIdleStopMinutes from the config file", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const image = await adapter.ensureImage(env, "k", () => {});
+		await withConfig({ daytonaIdleStopMinutes: 5 }, () => adapter.create(image));
+		const [[, options]] = double.of("create") as [[string, { lifecyclePolicy: Record<string, unknown> }]];
+		assert.equal(options.lifecyclePolicy.idleExpirySeconds, 300);
+		assert.ok((options.lifecyclePolicy.timeoutSeconds as number) > 300);
+
+		for (const bad of [0, -1, "10"]) {
+			await withConfig({ daytonaIdleStopMinutes: bad }, () => assert.rejects(adapter.create(image), /daytonaIdleStopMinutes/));
+		}
+		assert.equal(double.of("create").length, 1);
+	});
+});
+
+test("daytona: keepAlive re-arms idle stop and the wall clock at once and every fifth of the idle interval, until released", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		const warnings: string[] = [];
+		const release = adapter.keepAlive!(id, (message) => warnings.push(message));
+		await settle();
+		const [[, policy]] = double.of("create").map(([, o]) => [id, (o as { lifecyclePolicy: unknown }).lifecyclePolicy]);
+		// The full policy, so a Sandbox created before idle stop existed (or with another interval) gets it too.
+		assert.deepEqual(double.of("updateLifecyclePolicy"), [[id, policy]]);
+		assert.deepEqual(double.of("resetIdleTimer"), [[id]]);
+
+		t.mock.timers.tick(120_000 - 1);
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 1);
+		t.mock.timers.tick(1);
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 2);
+		assert.equal(double.of("updateLifecyclePolicy").length, 2, "every beat re-anchors the wall clock");
+
+		release();
+		t.mock.timers.tick(10 * 120_000);
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 2, "no beat after release");
+		assert.deepEqual(warnings, []);
+	});
+});
+
+test("daytona: a failed heartbeat is a warning and the next one tries again", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		double.hooks.heartbeat = () => {
+			throw new Error("network down");
+		};
+		const warnings: string[] = [];
+		const release = adapter.keepAlive!(id, (message) => warnings.push(message));
+		await settle();
+		assert.equal(warnings.length, 1);
+		assert.match(warnings[0]!, /network down/);
+
+		double.hooks.heartbeat = undefined;
+		t.mock.timers.tick(120_000);
+		await settle();
+		assert.equal(warnings.length, 1);
+		assert.equal(double.of("resetIdleTimer").length, 1, "the next beat went through");
+		release();
+	});
+});
+
+test("daytona: the heartbeat timer does not keep the process alive", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+		const before = timers();
+		const release = adapter.keepAlive!(id, () => {});
+		assert.equal(timers(), before);
+		release();
 	});
 });
 

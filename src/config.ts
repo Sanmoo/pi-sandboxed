@@ -15,6 +15,8 @@ export interface Config {
 	carry?: string[];
 	/** Command run in /workspace after the checkout is copied; its failure is only a warning. */
 	postCopy?: string;
+	/** Minutes without activity after which a `daytona` Sandbox stops (default 10); the open session keeps it alive. */
+	daytonaIdleStopMinutes?: number;
 }
 
 /** Reads `config.json` from the config dir; a missing file is an empty config. */

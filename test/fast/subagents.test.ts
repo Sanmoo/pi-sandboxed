@@ -79,6 +79,7 @@ test("a subagent's tools run in the parent session's Sandbox", async () => {
 		assert.equal(sandboxes[0]!.state, "running", "a finished child does not stop the root's Sandbox");
 		assert.equal(readFileSync(adapter.hostPath(sandboxes[0]!.id, "/workspace/from-child"), "utf8"), "child\n");
 		assert.equal(existsSync(join(h.cwd, "from-child")), false, "nothing written on the host cwd");
+		assert.deepEqual(adapter.kept, [sandboxes[0]!.id], "only the root keeps the Sandbox alive, not the child");
 	});
 });
 

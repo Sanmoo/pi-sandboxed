@@ -14,6 +14,8 @@ import { tempDir } from "../helpers/temp.ts";
 if (!process.env.DAYTONA_API_KEY) {
 	test("daytona adapter (real API)", { skip: "DAYTONA_API_KEY is not set" }, () => {});
 } else {
+	// The default idle interval, not the user's config.
+	process.env.PI_SBX_CONFIG_DIR = tempDir("config");
 	const dockerfile = readFileSync(join(BUILTIN_DOCKERD_ENVIRONMENT.dir, "Dockerfile"), "utf8");
 	/** Every Sandbox and image of this run, removed by cleanup. */
 	const target = () => {
@@ -39,7 +41,7 @@ if (!process.env.DAYTONA_API_KEY) {
 
 	sandboxAdapterConformance(target);
 
-	test("daytona: dockerd runs after create and after stop and resume", async () => {
+	test("daytona: idle stop is armed at create, the heartbeat goes through, and dockerd runs after create and after stop and resume", async () => {
 		const t = target();
 		try {
 			// A copy unique to this run, so cleanup never deletes an image the user's sessions reuse.
@@ -48,6 +50,18 @@ if (!process.env.DAYTONA_API_KEY) {
 			const id = await t.adapter.create(await t.adapter.ensureImage(env, environmentKey(env, "daytona"), () => {}));
 			const dockerInfo = () => t.adapter.exec(id, "docker info >/dev/null", { cwd: "/" });
 			assert.deepEqual(await dockerInfo(), { exitCode: 0 });
+			const sandbox = await new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2.get(id);
+			assert.equal(sandbox.lifecyclePolicy?.idleExpirySeconds, 600);
+			assert.equal(sandbox.lifecyclePolicy?.onIdleTimeout, "stop");
+			assert.equal(sandbox.lifecyclePolicy?.onTimeout, "stop");
+			const warnings: string[] = [];
+			const release = t.adapter.keepAlive!(id, (message) => warnings.push(message));
+			// The first beat runs at once; give it time to reach the API.
+			await new Promise((resolve) => setTimeout(resolve, 10_000));
+			release();
+			assert.deepEqual(warnings, []);
+			await sandbox.refreshData();
+			assert.equal(sandbox.lifecyclePolicy?.lastActivitySource, "api", "the heartbeat reset the idle timer");
 			await t.adapter.stop(id);
 			await t.adapter.resume(id);
 			assert.deepEqual(await dockerInfo(), { exitCode: 0 });

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
+import { readConfig } from "../config.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
 import { ADAPTER_LABEL, EXEC_WRAPPER } from "./docker.ts";
@@ -22,11 +23,15 @@ const ARCH = "amd64";
 const BUILD_TAIL_LINES = 30;
 /** Daytona leaves a build `pending` when no host serves its architecture, so pi-sbx bounds the wait itself. */
 const BUILD_TIMEOUT_SECONDS = 15 * 60;
+/** Idle stop when the config file has no `daytonaIdleStopMinutes`. */
+const DEFAULT_IDLE_STOP_MINUTES = 10;
 /**
- * v2's wall-clock timeout cannot be disabled and re-arms on every start; on expiry the Sandbox stops.
- * shortcut: a fixed generous value instead of idle stop with a host heartbeat; replace when #20 lands.
+ * v2's wall-clock timeout cannot be disabled; the heartbeat re-anchors it, so it only fires once the host is gone, as
+ * a backstop behind idle stop. Counted in idle intervals.
  */
-const SANDBOX_TIMEOUT_SECONDS = 24 * 60 * 60;
+const TIMEOUT_IDLE_INTERVALS = 2;
+/** Heartbeats per idle interval: several, so one or two failed beats do not let the Sandbox stop. */
+const BEATS_PER_IDLE_INTERVAL = 5;
 /** Image states of a build or pull still under way: waited for, not deleted. */
 const IMAGE_PENDING_STATES = ["pending", "building"];
 /**
@@ -43,6 +48,19 @@ const EXEC_KILL = 'i=0; while [ ! -s "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$(
 const STOPPED_STATES = ["stopped", "paused", "error"];
 const GONE_STATES = ["destroyed", "destroying"];
 
+type LifecyclePolicy = { idleExpirySeconds: number; onIdleTimeout: "stop"; timeoutSeconds: number; onTimeout: "stop" };
+
+/** Idle stop after `daytonaIdleStopMinutes`, with the wall clock some intervals behind it. */
+function lifecyclePolicy(): LifecyclePolicy {
+	const minutes = readConfig().daytonaIdleStopMinutes ?? DEFAULT_IDLE_STOP_MINUTES;
+	if (typeof minutes !== "number" || !(minutes > 0)) {
+		throw new Error(`pi-sbx config: daytonaIdleStopMinutes must be a positive number of minutes, got ${JSON.stringify(minutes)}`);
+	}
+	// Daytona raises anything below a minute to a minute.
+	const idle = Math.max(60, Math.round(minutes * 60));
+	return { idleExpirySeconds: idle, onIdleTimeout: "stop", timeoutSeconds: TIMEOUT_IDLE_INTERVALS * idle, onTimeout: "stop" };
+}
+
 interface RunOptions {
 	cwd: string;
 	env?: Record<string, string>;
@@ -57,6 +75,8 @@ interface DaytonaSandbox {
 	start(): Promise<void>;
 	stop(): Promise<void>;
 	delete(): Promise<void>;
+	updateLifecyclePolicy(options: LifecyclePolicy): Promise<unknown>;
+	resetIdleTimer(): Promise<unknown>;
 	docker: { waitUntilReady(): Promise<unknown> };
 	process: { run(command: string, options: RunOptions): Promise<{ exitCode?: number; reason?: string; output: string }> };
 	fs: {
@@ -88,7 +108,7 @@ interface DaytonaClient {
 			cpuArch: typeof ARCH;
 			user: string;
 			persistent: boolean;
-			lifecyclePolicy: { timeoutSeconds: number; onTimeout: "stop" };
+			lifecyclePolicy: LifecyclePolicy;
 		},
 	): Promise<DaytonaSandbox>;
 	get(id: string): Promise<DaytonaSandbox>;
@@ -145,9 +165,15 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		return found;
 	};
 	const get = async (id: string) => (await daytona()).get(id);
+	/** The Sandbox, started again first if idle stop (or the wall clock) stopped it. */
 	const running = async (id: string) => {
 		const sandbox = await get(id);
-		if (sandbox.state !== "started") throw new Error(`Daytona Sandbox ${id} is ${sandbox.state}`);
+		if (sandbox.state === "started") return sandbox;
+		try {
+			await start(sandbox);
+		} catch (error) {
+			throw new Error(`Daytona Sandbox ${id} is ${sandbox.state} and could not be resumed: ${(error as Error).message}`, { cause: error });
+		}
 		return sandbox;
 	};
 
@@ -232,6 +258,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		},
 
 		async create(image) {
+			const policy = lifecyclePolicy();
 			const client = await daytona();
 			// An image boots only in the region it was built in.
 			const { region } = await client.images.get(image);
@@ -243,7 +270,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 				user: "root",
 				// Stop and start need a persistent Sandbox.
 				persistent: true,
-				lifecyclePolicy: { timeoutSeconds: SANDBOX_TIMEOUT_SECONDS, onTimeout: "stop" },
+				lifecyclePolicy: policy,
 			});
 			try {
 				await check(sandbox, `mkdir -p ${WORKSPACE}`, [], "setup");
@@ -260,9 +287,26 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		},
 
 		async resume(id) {
-			const sandbox = await get(id);
-			await sandbox.start();
-			await dockerReady(sandbox);
+			await start(await get(id));
+		},
+
+		keepAlive(id, warn) {
+			const policy = lifecyclePolicy();
+			const period = (policy.idleExpirySeconds / BEATS_PER_IDLE_INTERVAL) * 1000;
+			const beat = async () => {
+				try {
+					const sandbox = await get(id);
+					// Re-anchors the wall clock, and gives a Sandbox created with an older policy the current one.
+					await sandbox.updateLifecyclePolicy(policy);
+					await sandbox.resetIdleTimer();
+				} catch (error) {
+					warn(`pi-sbx · Daytona heartbeat failed, retrying in ${period / 1000}s: ${(error as Error).message}`);
+				}
+			};
+			void beat();
+			const timer = setInterval(beat, period);
+			timer.unref();
+			return () => clearInterval(timer);
 		},
 
 		async destroy(id) {
@@ -358,6 +402,12 @@ async function check(sandbox: DaytonaSandbox, script: string, args: string[], wh
 	const command = [`sh -c ${quote(script)} sh`, ...args.map(quote)].join(" ");
 	const { exitCode, output } = await sandbox.process.run(`${command} 2>&1`, { cwd: "/" });
 	if (exitCode !== 0) throw new Error(`${what} in the Sandbox exited with ${exitCode}: ${output.trim()}`);
+}
+
+/** Starts a stopped Sandbox and waits for its dockerd. */
+async function start(sandbox: DaytonaSandbox): Promise<void> {
+	await sandbox.start();
+	await dockerReady(sandbox);
 }
 
 /** Waits for the dockerd Daytona starts from the image; without one, the Contract check reports it with the others. */

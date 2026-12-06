@@ -44,6 +44,12 @@ export interface SandboxAdapter {
 	resume(id: string): Promise<void>;
 	destroy(id: string): Promise<void>;
 	/**
+	 * Keeps a Sandbox that would stop on its own (idle stop) running while the root session holds it; returns the
+	 * function that ends that. Failures go to `warn`, never thrown. Adapters whose Sandboxes never stop on their own
+	 * omit it.
+	 */
+	keepAlive?(id: string, warn: (message: string) => void): () => void;
+	/**
 	 * Runs `command` with bash inside the Sandbox. Resolves with the exit code (`null` if killed without one);
 	 * rejects only when the command could not run (Sandbox unreachable) or was aborted.
 	 */
