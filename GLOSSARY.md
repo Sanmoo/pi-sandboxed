@@ -17,7 +17,7 @@ A directory holding a Dockerfile, the whole build context of a Sandbox image: on
 _Avoid_: devcontainer, image definition
 
 **Sandbox profile**:
-A named choice of Sandbox adapter and Sandbox environment declared by a repository, one of which is its default.
+A named choice of Sandbox adapter and Sandbox environment, and of what a new Sandbox receives besides the checkout, declared by a repository, one of which is its default.
 _Avoid_: preset, mode, config
 
 **Implicit profile**:

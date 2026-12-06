@@ -2,7 +2,12 @@
   "default": "lean",
   "postCopy": "npm ci",
   "profiles": {
-    "lean": { "adapter": "docker", "environment": "lean" },
+    "lean": {
+      "adapter": "docker",
+      "environment": "lean",
+      "carry": ["node_modules"],
+      "postCopy": "npm install --prefer-offline --no-audit --no-fund --no-save"
+    },
     "dind": { "adapter": "docker-dind", "environment": "dockerd" },
     "daytona": { "adapter": "daytona", "environment": "dockerd" }
   }

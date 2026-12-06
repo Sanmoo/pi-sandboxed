@@ -24,7 +24,7 @@ export interface CheckoutSource {
 
 /**
  * The checkout source of a session in `cwd`: `--depth` from the launcher; `carry` (without repeats) and `postCopy`
- * from the user config, then from the project config (`project`, already validated).
+ * from the user config, then from the project config (`project`, already validated); an empty `postCopy` runs nothing.
  */
 export function checkoutSource(cwd: string, project: { carry?: string[]; postCopy?: string } = {}): CheckoutSource {
 	const { carry, postCopy } = readConfig();
@@ -35,7 +35,7 @@ export function checkoutSource(cwd: string, project: { carry?: string[]; postCop
 		cwd,
 		depth,
 		carry: [...new Set([...(carry ?? []), ...(project.carry ?? [])])],
-		postCopy: [postCopy, project.postCopy].filter((command) => command !== undefined),
+		postCopy: [postCopy, project.postCopy].filter((command): command is string => !!command),
 	};
 }
 
