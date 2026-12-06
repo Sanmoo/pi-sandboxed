@@ -53,8 +53,10 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 		construct?: () => void;
 		run?: (command: string) => { exitCode?: number; output: string } | undefined;
 		dockerState?: string;
-		start?: () => void;
-		heartbeat?: () => void;
+		start?: () => Promise<void> | void;
+		heartbeat?: () => Promise<void> | void;
+		/** The state a `wait` settles a transitional Sandbox in. */
+		settlesTo?: string;
 	} = {};
 	const calls: { method: string; args: unknown[] }[] = [];
 	const record = (method: string, ...args: unknown[]) => calls.push({ method, args });
@@ -79,17 +81,21 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 		},
 		start: async () => {
 			record("start", sb.id);
-			hooks.start?.();
+			await hooks.start?.();
 			sb.state = "started";
+		},
+		wait: async (options: { until?: string[] }) => {
+			record("wait", sb.id, options);
+			sb.state = hooks.settlesTo ?? "stopped";
 		},
 		updateLifecyclePolicy: async (options: Record<string, unknown>) => {
 			record("updateLifecyclePolicy", sb.id, options);
-			hooks.heartbeat?.();
+			await hooks.heartbeat?.();
 			return {};
 		},
 		resetIdleTimer: async () => {
 			record("resetIdleTimer", sb.id);
-			hooks.heartbeat?.();
+			await hooks.heartbeat?.();
 			return {};
 		},
 		stop: async () => void (record("stop", sb.id), (sb.state = "stopped")),
@@ -454,6 +460,48 @@ test("daytona: exec, send and receive on a stopped Sandbox start it again and wa
 	});
 });
 
+test("daytona: a Sandbox in a transitional state is waited for, then started only if it settled stopped", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		const methods = (from: number) =>
+			double.calls.slice(from).map((c) => c.method).filter((m) => ["wait", "start", "run"].includes(m));
+
+		double.sandboxes.get(id)!.state = "stopping";
+		double.hooks.settlesTo = "stopped";
+		let before = double.calls.length;
+		await adapter.exec(id, "true", { cwd: "/" });
+		assert.deepEqual(methods(before).slice(0, 3), ["wait", "start", "run"]);
+
+		double.sandboxes.get(id)!.state = "starting";
+		double.hooks.settlesTo = "started";
+		before = double.calls.length;
+		await adapter.exec(id, "true", { cwd: "/" });
+		assert.deepEqual(methods(before).slice(0, 2), ["wait", "run"], "a start already under way is not repeated");
+	});
+});
+
+test("daytona: concurrent operations on a stopped Sandbox share one resume", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		double.sandboxes.get(id)!.state = "stopped";
+		const { promise: starting, resolve } = Promise.withResolvers<void>();
+		double.hooks.start = () => starting;
+		const operations = [
+			adapter.exec(id, "true", { cwd: "/" }),
+			adapter.send(id, Readable.from([Buffer.from("tar")]), "/workspace/in"),
+			adapter.exec(id, "true", { cwd: "/" }),
+		];
+		await settle();
+		resolve();
+		await Promise.all(operations);
+		assert.equal(double.of("start").length, 1);
+	});
+});
+
 test("daytona: a stopped Sandbox that cannot be resumed fails the operation and runs nothing", async () => {
 	await withKey(KEY, async () => {
 		const double = sdkDouble();
@@ -488,7 +536,7 @@ test("daytona: idle stop and the wall-clock backstop follow daytonaIdleStopMinut
 });
 
 test("daytona: keepAlive re-arms idle stop and the wall clock at once and every fifth of the idle interval, until released", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	await withKey(KEY, async () => {
 		const double = sdkDouble();
 		const adapter = adapterOf(double);
@@ -518,7 +566,7 @@ test("daytona: keepAlive re-arms idle stop and the wall clock at once and every 
 });
 
 test("daytona: a failed heartbeat is a warning and the next one tries again", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	await withKey(KEY, async () => {
 		const double = sdkDouble();
 		const adapter = adapterOf(double);
@@ -537,6 +585,90 @@ test("daytona: a failed heartbeat is a warning and the next one tries again", as
 		await settle();
 		assert.equal(warnings.length, 1);
 		assert.equal(double.of("resetIdleTimer").length, 1, "the next beat went through");
+		release();
+	});
+});
+
+test("daytona: a slow heartbeat is never overlapped by the next one", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		const { promise: slow, resolve } = Promise.withResolvers<void>();
+		double.hooks.heartbeat = () => slow;
+		const release = adapter.keepAlive!(id, () => {});
+		await settle();
+		t.mock.timers.tick(10 * 120_000);
+		await settle();
+		assert.equal(double.of("updateLifecyclePolicy").length, 1, "no beat while one is in flight");
+
+		double.hooks.heartbeat = undefined;
+		resolve();
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 1);
+		t.mock.timers.tick(120_000);
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 2, "the next beat comes a period after the slow one settled");
+		release();
+	});
+});
+
+test("daytona: a beat in flight at release does no more work and warns nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		const { promise: slow, reject } = Promise.withResolvers<void>();
+		double.hooks.heartbeat = () => slow;
+		const warnings: string[] = [];
+		const release = adapter.keepAlive!(id, (message) => warnings.push(message));
+		await settle();
+		release();
+		reject(new Error("Sandbox is being stopped"));
+		await settle();
+		t.mock.timers.tick(10 * 120_000);
+		await settle();
+		assert.deepEqual(warnings, []);
+		assert.equal(double.of("updateLifecyclePolicy").length, 1);
+
+		// Nor does one released between its two calls.
+		const { promise: slow2, resolve } = Promise.withResolvers<void>();
+		double.hooks.heartbeat = () => slow2;
+		const release2 = adapter.keepAlive!(id, () => assert.fail("no warning after release"));
+		await settle();
+		release2();
+		resolve();
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 0);
+	});
+});
+
+test("daytona: the heartbeat looks the Sandbox up once, and again only after a failed beat", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		const release = adapter.keepAlive!(id, () => {});
+		for (let i = 0; i < 3; i++) {
+			await settle();
+			t.mock.timers.tick(120_000);
+		}
+		await settle();
+		assert.equal(double.of("resetIdleTimer").length, 4);
+		assert.equal(double.of("get").length, 1);
+
+		double.hooks.heartbeat = () => {
+			throw new Error("stale");
+		};
+		t.mock.timers.tick(120_000);
+		await settle();
+		double.hooks.heartbeat = undefined;
+		t.mock.timers.tick(120_000);
+		await settle();
+		assert.equal(double.of("get").length, 2, "a fresh handle after the failure");
 		release();
 	});
 });

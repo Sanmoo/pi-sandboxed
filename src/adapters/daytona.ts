@@ -50,6 +50,10 @@ const EXEC_KILL = 'i=0; while [ ! -s "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$(
  */
 const STOPPED_STATES = ["stopped", "paused", "error"];
 const GONE_STATES = ["destroyed", "destroying"];
+/** States on the way to another one: a resume waits for them to settle first. */
+const TRANSITIONAL_STATES = ["queued", "creating", "starting", "stopping", "pausing"];
+type SettledState = "started" | "stopped" | "paused";
+const SETTLED_STATES: SettledState[] = ["started", "stopped", "paused"];
 
 type LifecyclePolicy = { idleExpirySeconds: number; onIdleTimeout: "stop"; timeoutSeconds: number; onTimeout: "stop" };
 
@@ -76,6 +80,7 @@ interface DaytonaSandbox {
 	state?: string;
 	refreshData(): Promise<void>;
 	start(): Promise<void>;
+	wait(options: { until: SettledState[] }): Promise<unknown>;
 	stop(): Promise<void>;
 	delete(): Promise<void>;
 	updateLifecyclePolicy(options: LifecyclePolicy): Promise<unknown>;
@@ -168,16 +173,30 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		return found;
 	};
 	const get = async (id: string) => (await daytona()).get(id);
-	/** The Sandbox, started again first if idle stop (or the wall clock) stopped it. */
-	const running = async (id: string) => {
-		const sandbox = await get(id);
-		if (sandbox.state === "started") return sandbox;
-		try {
-			await start(sandbox);
-		} catch (error) {
-			throw new Error(`Daytona Sandbox ${id} is ${sandbox.state} and could not be resumed: ${(error as Error).message}`, { cause: error });
-		}
-		return sandbox;
+	/** Lookups (and resumes) under way, shared by concurrent operations on the same Sandbox. */
+	const resuming = new Map<string, Promise<DaytonaSandbox>>();
+	/**
+	 * The Sandbox, started again first if idle stop (or the wall clock) stopped it. Toolbox calls are not left to
+	 * `wakeOnRequest`: its contract says nothing of blocking until started or of dockerd, a manual start does.
+	 */
+	const running = (id: string): Promise<DaytonaSandbox> => {
+		const pending = resuming.get(id);
+		if (pending) return pending;
+		const lookup = (async () => {
+			const sandbox = await get(id);
+			if (sandbox.state === "started") return sandbox;
+			const found = sandbox.state;
+			try {
+				if (TRANSITIONAL_STATES.includes(sandbox.state ?? "")) await sandbox.wait({ until: SETTLED_STATES });
+				if (sandbox.state !== "started") await sandbox.start();
+				await dockerReady(sandbox);
+			} catch (error) {
+				throw new Error(`Daytona Sandbox ${id} is ${found} and could not be resumed: ${(error as Error).message}`, { cause: error });
+			}
+			return sandbox;
+		})().finally(() => resuming.delete(id));
+		resuming.set(id, lookup);
+		return lookup;
 	};
 
 	return {
@@ -296,20 +315,32 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		keepAlive(id, warn) {
 			const policy = lifecyclePolicy();
 			const period = (policy.idleExpirySeconds / BEATS_PER_IDLE_INTERVAL) * 1000;
+			let released = false;
+			let sandbox: DaytonaSandbox | undefined;
+			let timer: NodeJS.Timeout | undefined;
+			// The next beat is scheduled only once this one settles, so a slow one is never overlapped.
 			const beat = async () => {
 				try {
-					const sandbox = await get(id);
+					sandbox ??= await get(id);
+					if (released) return;
 					// Re-anchors the wall clock, and gives a Sandbox created with an older policy the current one.
 					await sandbox.updateLifecyclePolicy(policy);
+					if (released) return;
 					await sandbox.resetIdleTimer();
 				} catch (error) {
-					warn(`pi-sbx · Daytona heartbeat failed, retrying in ${period / 1000}s: ${(error as Error).message}`);
+					// The handle may be stale: the next beat looks the Sandbox up again.
+					sandbox = undefined;
+					if (!released) warn(`pi-sbx · Daytona heartbeat failed, retrying in ${period / 1000}s: ${(error as Error).message}`);
 				}
+				if (released) return;
+				timer = setTimeout(beat, period);
+				timer.unref();
 			};
 			void beat();
-			const timer = setInterval(beat, period);
-			timer.unref();
-			return () => clearInterval(timer);
+			return () => {
+				released = true;
+				clearTimeout(timer);
+			};
 		},
 
 		async destroy(id) {
