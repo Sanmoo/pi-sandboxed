@@ -16,7 +16,7 @@ export const IMAGE_REPOSITORY = "pi-sbx";
 
 /** PID 1 of every Sandbox: sleeps forever and exits at once on `docker stop`. */
 const KEEPALIVE = 'trap "exit 0" TERM INT; while :; do sleep 86400 & wait $!; done';
-export const DOCKERD_LOG = "/var/log/pi-sbx-dockerd.log";
+const DOCKERD_LOG = "/var/log/pi-sbx-dockerd.log";
 /**
  * docker-dind's PID 1: also starts the image's dockerd (on create and on every resume) and stops it cleanly. Without
  * dockerd it only keeps alive, and the Contract check reports the missing tool with the others.
@@ -26,7 +26,7 @@ if command -v dockerd >/dev/null 2>&1; then rm -f /var/run/docker.sock; dockerd 
 trap 'if [ -n "$d" ]; then kill -TERM $d; wait $d; fi; exit 0' TERM INT
 while :; do sleep 86400 & wait $!; done`;
 /** Waits until dockerd listens on its socket (PID 1 removed any stale one); fails with the end of its log. */
-export const DOCKERD_READY = `command -v dockerd >/dev/null 2>&1 || exit 0
+const DOCKERD_READY = `command -v dockerd >/dev/null 2>&1 || exit 0
 i=0; while [ $i -lt 600 ]; do [ -S /var/run/docker.sock ] && exit 0; sleep 0.1; i=$((i + 1)); done
 echo "dockerd did not start within 60s:" >&2; tail -n 20 ${DOCKERD_LOG} >&2; exit 1`;
 /** Records its pid (a process group leader under `docker exec`) so an abort can kill the whole group. */

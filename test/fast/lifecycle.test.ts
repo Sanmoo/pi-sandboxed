@@ -73,6 +73,19 @@ test("resuming the session reattaches the same Sandbox, state preserved, and the
 	assert.deepEqual(await adapter.list(), [{ id: "sbx-1", state: "stopped" }]);
 });
 
+test("the root session keeps its Sandbox alive from opening it, new or reattached, until it quits", async () => {
+	const adapter = createTempDirAdapter();
+	const file = await session(adapter, {}, async (h) => {
+		assert.deepEqual(adapter.kept, ["sbx-1"]);
+		await h.callTool("bash", { command: "true" }); // so the session file is written
+	});
+	assert.deepEqual(adapter.kept, [], "released on quit");
+	await session(adapter, { sessionFile: file }, async () => {
+		assert.deepEqual(adapter.kept, ["sbx-1"]);
+	});
+	assert.deepEqual(adapter.kept, []);
+});
+
 test("a Sandbox gone since the last run is replaced by a new one and the agent is told its state was lost", async () => {
 	const adapter = createTempDirAdapter();
 	const file = await previousSession(adapter);

@@ -29,7 +29,7 @@ export interface SandboxAdapter {
 	/** Tools this adapter needs in every Sandbox on top of the base Contract (e.g. `dockerd`). */
 	readonly contract?: readonly string[];
 	/**
-	 * Ensures the image (or snapshot) for an Environment key exists, building it if missing (or always, with
+	 * Ensures the image for an Environment key exists, building it if missing (or always, with
 	 * `rebuild`, picking up a newer base image); returns its reference.
 	 */
 	ensureImage(
@@ -43,6 +43,12 @@ export interface SandboxAdapter {
 	stop(id: string): Promise<void>;
 	resume(id: string): Promise<void>;
 	destroy(id: string): Promise<void>;
+	/**
+	 * Keeps a Sandbox that would stop on its own (idle stop) running while the root session holds it; returns the
+	 * function that ends that. Failures go to `warn`, never thrown. Adapters whose Sandboxes never stop on their own
+	 * omit it.
+	 */
+	keepAlive?(id: string, warn: (message: string) => void): () => void;
 	/**
 	 * Runs `command` with bash inside the Sandbox. Resolves with the exit code (`null` if killed without one);
 	 * rejects only when the command could not run (Sandbox unreachable) or was aborted.

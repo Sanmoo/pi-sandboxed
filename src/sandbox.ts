@@ -51,6 +51,8 @@ export class SandboxConnection {
 	private sandbox?: SandboxHandle;
 	/** Only the root session owns (and stops) its Sandbox; children only borrow it. */
 	private owned = false;
+	/** Ends the adapter's keepAlive of the root's Sandbox. */
+	private release?: () => void;
 	/** The root's Sandbox setup failed: the session is shutting down and must not run anything. */
 	setupFailed = false;
 	private failure: unknown = new Error("the Sandbox has not been started");
@@ -80,6 +82,7 @@ export class SandboxConnection {
 			const parentId = parentSessionId(ctx);
 			this.owned = parentId === undefined;
 			this.sandbox = parentId === undefined ? await this.open(ctx) : this.parentSandbox(ctx, parentId);
+			if (this.owned) this.release = this.sandbox.adapter.keepAlive?.(this.sandbox.id, (message) => setupLog(ctx)(message, "warning"));
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
 		} catch (error) {
@@ -139,6 +142,8 @@ export class SandboxConnection {
 	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
 	async stop(ctx: ExtensionContext): Promise<void> {
 		sessions.delete(ctx.sessionManager.getSessionId());
+		this.release?.();
+		this.release = undefined;
 		const sandbox = this.sandbox;
 		this.sandbox = undefined;
 		this.failure = new Error("the session has shut down");

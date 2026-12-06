@@ -16,12 +16,15 @@ export interface TempDirAdapter extends SandboxAdapter {
 	hostPath(id: string, path: string): string;
 	/** Images "built" by ensureImage, in call order (a rebuild appears again). */
 	readonly images: string[];
+	/** Sandboxes currently kept alive, once per keepAlive not yet released. */
+	readonly kept: string[];
 }
 
 export function createTempDirAdapter(name = "double"): TempDirAdapter {
 	const root = tempDir("double");
 	const sandboxes = new Map<string, SandboxState>();
 	const images: string[] = [];
+	const kept: string[] = [];
 	let next = 0;
 
 	const hostPath = (id: string, path: string) => join(root, id, path);
@@ -42,6 +45,11 @@ export function createTempDirAdapter(name = "double"): TempDirAdapter {
 		root,
 		hostPath,
 		images,
+		kept,
+		keepAlive(id) {
+			kept.push(id);
+			return () => void kept.splice(kept.indexOf(id), 1);
+		},
 		async ensureImage(_environment, key, log, { rebuild = false } = {}) {
 			const image = `${name}:${key}`;
 			if (rebuild || !images.includes(image)) {

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Daytona } from "@daytonaio/sdk";
+import { Daytona } from "@daytona/sdk";
 import { createDaytonaAdapter } from "../../src/adapters/daytona.ts";
 import { BUILTIN_DOCKERD_ENVIRONMENT, environmentKey } from "../../src/environment.ts";
 import { sandboxAdapterConformance } from "../helpers/adapter-conformance.ts";
@@ -14,16 +14,18 @@ import { tempDir } from "../helpers/temp.ts";
 if (!process.env.DAYTONA_API_KEY) {
 	test("daytona adapter (real API)", { skip: "DAYTONA_API_KEY is not set" }, () => {});
 } else {
+	// The default idle interval, not the user's config.
+	process.env.PI_SBX_CONFIG_DIR = tempDir("config");
 	const dockerfile = readFileSync(join(BUILTIN_DOCKERD_ENVIRONMENT.dir, "Dockerfile"), "utf8");
-	/** Every Sandbox and snapshot of this run, removed by cleanup. */
+	/** Every Sandbox and image of this run, removed by cleanup. */
 	const target = () => {
 		const run = randomUUID();
 		const adapter = createDaytonaAdapter({ labels: { "pi-sandboxed.test": run } });
-		const snapshots = new Set<string>();
+		const images = new Set<string>();
 		const ensureImage = adapter.ensureImage;
 		adapter.ensureImage = async (...args) => {
 			const name = await ensureImage(...args);
-			snapshots.add(name);
+			images.add(name);
 			return name;
 		};
 		return {
@@ -31,23 +33,35 @@ if (!process.env.DAYTONA_API_KEY) {
 			dockerfile,
 			async cleanup() {
 				for (const { id } of await adapter.list()) await adapter.destroy(id).catch(() => {});
-				const daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY });
-				for (const name of snapshots) await daytona.snapshot.delete(name).catch(() => {});
+				const daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2;
+				for (const name of images) await daytona.images.delete(name).catch(() => {});
 			},
 		};
 	};
 
 	sandboxAdapterConformance(target);
 
-	test("daytona: dockerd runs after create and after stop and resume", async () => {
+	test("daytona: idle stop is armed at create, the heartbeat goes through, and dockerd runs after create and after stop and resume", async () => {
 		const t = target();
 		try {
-			// A copy unique to this run, so cleanup never deletes a snapshot the user's sessions reuse.
+			// A copy unique to this run, so cleanup never deletes an image the user's sessions reuse.
 			const env = { dir: tempDir("daytona-env") };
 			writeFileSync(join(env.dir, "Dockerfile"), `${dockerfile}\n# run ${randomUUID()}\n`);
 			const id = await t.adapter.create(await t.adapter.ensureImage(env, environmentKey(env, "daytona"), () => {}));
 			const dockerInfo = () => t.adapter.exec(id, "docker info >/dev/null", { cwd: "/" });
 			assert.deepEqual(await dockerInfo(), { exitCode: 0 });
+			const sandbox = await new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2.get(id);
+			assert.equal(sandbox.lifecyclePolicy?.idleExpirySeconds, 600);
+			assert.equal(sandbox.lifecyclePolicy?.onIdleTimeout, "stop");
+			assert.equal(sandbox.lifecyclePolicy?.onTimeout, "stop");
+			const warnings: string[] = [];
+			const release = t.adapter.keepAlive!(id, (message) => warnings.push(message));
+			// The first beat runs at once; give it time to reach the API.
+			await new Promise((resolve) => setTimeout(resolve, 10_000));
+			release();
+			assert.deepEqual(warnings, []);
+			await sandbox.refreshData();
+			assert.equal(sandbox.lifecyclePolicy?.lastActivitySource, "api", "the heartbeat reset the idle timer");
 			await t.adapter.stop(id);
 			await t.adapter.resume(id);
 			assert.deepEqual(await dockerInfo(), { exitCode: 0 });
