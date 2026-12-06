@@ -29,7 +29,7 @@ export interface SandboxAdapter {
 	/** Tools this adapter needs in every Sandbox on top of the base Contract (e.g. `dockerd`). */
 	readonly contract?: readonly string[];
 	/**
-	 * Ensures the image (or snapshot) for an Environment key exists, building it if missing (or always, with
+	 * Ensures the image for an Environment key exists, building it if missing (or always, with
 	 * `rebuild`, picking up a newer base image); returns its reference.
 	 */
 	ensureImage(

@@ -39,7 +39,7 @@ Run `pi-sbx github-setup` in a checkout whose `origin` is on GitHub. It opens (a
 
 - `docker`: an unprivileged container without the host's Docker socket.
 - `docker-dind`: the same, but `--privileged`, with the image's own `dockerd` started after the Sandbox is created (and on every resume), so the agent can build and run containers. The inner daemon's data lives in an anonymous volume removed with the Sandbox. A privileged container is not an isolation boundary against a hostile agent; use it only when the task needs Docker.
-- `daytona`: a remote Sandbox on [Daytona](https://www.daytona.io), created from a snapshot named `pi-sbx-<Environment key>` that is built from the Sandbox environment the first time it is used (only the environment directory is uploaded as build context). It needs a Daytona API key in `DAYTONA_API_KEY` on your machine; without it the session does not open. The key is used only by pi-sbx on your machine and never enters the Sandbox. Commands run as root, with the image's `dockerd` started after the Sandbox is created and on every resume. Daytona runs `linux/amd64` only, so the environment's base image needs an amd64 variant. The Sandbox has no idle auto-stop: it stops when the session ends (`pi-sbx prune` deletes stopped ones), so a crashed `pi` leaves it running and billed until you stop it in Daytona. Command output arrives when the command ends, not as it runs.
+- `daytona`: a remote Sandbox on [Daytona](https://www.daytona.io) v2 (`api.daytona.com`, `@daytona/sdk`), created from an image named `pi-sbx-<Environment key>` that is built from the Sandbox environment the first time it is used (only the environment directory is uploaded as build context; pi-sbx sets the entrypoint). It needs a Daytona API key in `DAYTONA_API_KEY` on your machine; without it the session does not open. The key is used only by pi-sbx on your machine and never enters the Sandbox. Daytona runs custom images on `linux/amd64` only, so the environment's base image needs an amd64 variant; pi-sbx builds in a region that serves amd64 (read from Daytona's CPU catalog) and gives up on a build that has not finished after 15 minutes. Commands run as root, and Daytona starts the image's `dockerd` on create and on every resume. Daytona v2 stops every Sandbox after a wall-clock timeout that cannot be disabled; pi-sbx sets it to 24 hours (counted again from every resume). Otherwise the Sandbox stops when the session ends (`pi-sbx prune` deletes stopped ones), so a crashed `pi` leaves it running and billed until that timeout or until you stop it in Daytona. Command output arrives when the command ends, not as it runs.
 
 ## File transfer
 
@@ -63,7 +63,3 @@ npm run test:slow  # slow tier: real adapters (Docker)
 npm run test:daytona  # opt-in, outside the gate: the daytona adapter against the real API (needs DAYTONA_API_KEY; costs money)
 npm run typecheck
 ```
-
-## License notices
-
-`src/adapters/daytona.ts` contains code derived from `@daytona/pi` (Apache-2.0); see `NOTICE` and `LICENSES/Apache-2.0.txt`.

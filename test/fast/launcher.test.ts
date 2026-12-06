@@ -155,7 +155,7 @@ test("pi-sbx prune reports daytona's error when a key is set", () => {
 	const r = runPiSbx(["prune"], {
 		docker: "",
 		// Nothing listens on port 9: the API cannot be reached.
-		env: { DAYTONA_API_KEY: "dtn_test", DAYTONA_API_URL: "http://127.0.0.1:9/api" },
+		env: { DAYTONA_API_KEY: "dtn_test", DAYTONA_V2_API_URL: "http://127.0.0.1:9" },
 	});
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /daytona: skipped \(/);

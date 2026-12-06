@@ -15,9 +15,7 @@
     "bin",
     "environment",
     "environment-dockerd",
-    "src",
-    "LICENSES",
-    "NOTICE"
+    "src"
   ],
   "engines": {
     "node": ">=22.18"
@@ -41,6 +39,6 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@daytonaio/sdk": "0.238.0"
+    "@daytona/sdk": "2.8.0"
   }
 }

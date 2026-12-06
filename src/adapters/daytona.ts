@@ -1,29 +1,34 @@
-// The `daytona` Sandbox adapter: a remote Sandbox from a snapshot built out of the Sandbox environment, operated through
-// the Daytona SDK. The API key is read from the host's DAYTONA_API_KEY and only ever given to the SDK client.
-//
-// Portions derived from @daytona/pi (https://github.com/daytona/integrations), Copyright Daytona Platforms Inc.
-// SPDX-License-Identifier: Apache-2.0. Modified for pi-sandboxed; see NOTICE.
+// The `daytona` Sandbox adapter: a remote Sandbox on Daytona v2 (ADR-0004), from an image built out of the Sandbox
+// environment, operated through the Daytona SDK. The API key is read from the host's DAYTONA_API_KEY and only ever
+// given to the SDK client and the Daytona API.
 import { randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import { setTimeout as sleep } from "node:timers/promises";
-import type { Image } from "@daytonaio/sdk";
+import { pipeline } from "node:stream/promises";
 import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
-import { ADAPTER_LABEL, DOCKERD_LOG, DOCKERD_READY, EXEC_WRAPPER } from "./docker.ts";
+import { ADAPTER_LABEL, EXEC_WRAPPER } from "./docker.ts";
 
-/** Snapshots are named `pi-sbx-<Environment key>`. */
-export const SNAPSHOT_PREFIX = "pi-sbx-";
+/** Images are named `pi-sbx-<Environment key>`. */
+export const IMAGE_PREFIX = "pi-sbx-";
 const NO_KEY =
 	"DAYTONA_API_KEY is not set: the daytona adapter needs a Daytona API key in the host environment (it never enters the Sandbox)";
+/** Custom images only work on amd64 for now (ADR-0004). */
+const ARCH = "amd64";
 const BUILD_TAIL_LINES = 30;
-/** Daytona runs commands as root whatever the image's USER (spike #3); a stale socket/pid from before a stop is removed. */
-const DOCKERD_START = `if command -v dockerd >/dev/null 2>&1; then
-rm -f /var/run/docker.sock /var/run/docker.pid
-nohup $(command -v setsid) dockerd >${DOCKERD_LOG} 2>&1 </dev/null &
-fi
-${DOCKERD_READY}`;
+/** Daytona leaves a build `pending` when no host serves its architecture, so pi-sbx bounds the wait itself. */
+const BUILD_TIMEOUT_SECONDS = 15 * 60;
+/**
+ * v2's wall-clock timeout cannot be disabled and re-arms on every start; on expiry the Sandbox stops.
+ * shortcut: a fixed generous value instead of idle stop with a host heartbeat; replace when #20 lands.
+ */
+const SANDBOX_TIMEOUT_SECONDS = 24 * 60 * 60;
+/** Image states of a build or pull still under way: waited for, not deleted. */
+const IMAGE_PENDING_STATES = ["pending", "building"];
 /**
  * Runs docker.ts's wrapper ($3) as a bash background job, so it leads its own process group (`set -m`) and the pid it
  * records first thing lets an abort kill the whole group.
@@ -31,70 +36,113 @@ ${DOCKERD_READY}`;
 const EXEC_JOB = 'set -m; sh -c "$3" sh "$1" "$2" 2>&1 & wait $!';
 /** Waits briefly for the pid file, in case the abort came before the wrapper wrote it, then kills the group. */
 const EXEC_KILL = 'i=0; while [ ! -s "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; kill -TERM -"$(cat "$1")"; rm -f "$1"';
-/** Snapshot states of a build or pull still under way: waited for, not deleted. */
-const SNAPSHOT_PENDING_STATES = ["pending", "building", "pulling", "snapshotting", "removing"];
-const SNAPSHOT_POLL_MS = 1000;
 /**
- * Daytona states in which a Sandbox is not running and can be resumed or pruned; `destroyed*` ones are gone. Any other
+ * Daytona states in which a Sandbox is not running and can be resumed or pruned; `destroy*` ones are gone. Any other
  * state, unknown ones included, counts as running, so prune leaves it alone.
  */
-const STOPPED_STATES = ["stopped", "archived", "error", "build_failed"];
+const STOPPED_STATES = ["stopped", "paused", "error"];
 const GONE_STATES = ["destroyed", "destroying"];
 
-/** The part of a Daytona Sandbox (`@daytonaio/sdk`) this adapter uses. */
+interface RunOptions {
+	cwd: string;
+	env?: Record<string, string>;
+	signal?: AbortSignal;
+}
+
+/** The part of a Daytona v2 Sandbox this adapter uses. */
 interface DaytonaSandbox {
 	id: string;
 	state?: string;
+	refreshData(): Promise<void>;
 	start(): Promise<void>;
 	stop(): Promise<void>;
 	delete(): Promise<void>;
-	process: {
-		executeCommand(command: string, cwd?: string, env?: Record<string, string>, timeout?: number): Promise<{ exitCode: number; result: string }>;
-	};
+	docker: { waitUntilReady(): Promise<unknown> };
+	process: { run(command: string, options: RunOptions): Promise<{ exitCode?: number; reason?: string; output: string }> };
 	fs: {
-		uploadFileStream(source: Readable, remotePath: string): Promise<void>;
-		downloadFileStream(remotePath: string): Promise<Readable>;
+		uploadFile(localPath: string, remotePath: string): Promise<void>;
+		downloadFile(remotePath: string, localPath: string): Promise<void>;
 	};
 }
 
+interface DaytonaImage {
+	id: string;
+	status: string;
+	region: string;
+	error?: string;
+}
+
+/** The part of the Daytona v2 client (`daytona.v2`) this adapter uses. */
 interface DaytonaClient {
-	snapshot: {
-		get(name: string): Promise<{ state?: string }>;
-		create(params: { name: string; image: Image; entrypoint: string[] }, options: { onLogs: (chunk: string) => void }): Promise<unknown>;
-		delete(name: string): Promise<void>;
+	images: {
+		get(ref: string, options?: { wait: "ready"; timeoutSeconds: number }): Promise<DaytonaImage>;
+		buildFromContext(context: string, options: { name: string; region: string; cpuArch: typeof ARCH }): Promise<DaytonaImage>;
+		followBuildLogs(id: string, options: { onLogs: (chunk: string) => void; signal: AbortSignal; timeoutSeconds: number }): Promise<unknown>;
+		delete(id: string): Promise<void>;
 	};
-	create(params: { snapshot: string; labels: Record<string, string>; autoStopInterval: number }): Promise<DaytonaSandbox>;
+	create(
+		image: string,
+		options: {
+			labels: Record<string, string>;
+			region: string;
+			cpuArch: typeof ARCH;
+			user: string;
+			persistent: boolean;
+			lifecyclePolicy: { timeoutSeconds: number; onTimeout: "stop" };
+		},
+	): Promise<DaytonaSandbox>;
 	get(id: string): Promise<DaytonaSandbox>;
-	list(query: { labels: Record<string, string> }): AsyncIterable<DaytonaSandbox>;
+	searchIter(options: { labels: Record<string, string> }): AsyncIterable<DaytonaSandbox>;
 }
 
-/** The part of `@daytonaio/sdk` this adapter uses (tests pass a double). */
+/** The part of `@daytona/sdk` (root and `/v2`) this adapter uses (tests pass a double). */
 export interface DaytonaSdk {
-	Daytona: new (config: { apiKey: string }) => DaytonaClient;
-	Image: { fromDockerfile(path: string, options: { strictContext: boolean }): Image };
+	Daytona: new (config: { apiKey: string }) => { v2: DaytonaClient };
+	DEFAULT_V2_API_URL: string;
+	ImageBuilder: { fromDockerfile(dockerfile: string): { entrypoint(...args: string[]): { toDockerfile(): string } } };
 }
 
 export interface DaytonaAdapterOptions {
 	/** Extra labels on every Sandbox; `list()` only returns Sandboxes carrying all of them (tests use this). */
 	labels?: Record<string, string>;
-	/** Defaults to `@daytonaio/sdk`, loaded on first use so other adapters never pay for it. */
+	/** Defaults to `@daytona/sdk`, loaded on first use so other adapters never pay for it. */
 	sdk?: DaytonaSdk;
+	/** Reads the CPU catalog, which the SDK does not wrap; defaults to the global fetch. */
+	fetch?: typeof globalThis.fetch;
 }
 
-export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions = {}): SandboxAdapter {
+export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetch }: DaytonaAdapterOptions = {}): SandboxAdapter {
 	const allLabels = { [ADAPTER_LABEL]: "daytona", ...labels };
-	const loadSdk = async (): Promise<DaytonaSdk> => sdk ?? (await import("@daytonaio/sdk"));
+	const loadSdk = async (): Promise<DaytonaSdk> => {
+		if (sdk) return sdk;
+		const [{ Daytona, DEFAULT_V2_API_URL }, { ImageBuilder }] = await Promise.all([import("@daytona/sdk"), import("@daytona/sdk/v2")]);
+		return { Daytona, DEFAULT_V2_API_URL, ImageBuilder };
+	};
+	const apiKey = () => {
+		const key = process.env.DAYTONA_API_KEY;
+		if (!key) throw new Error(NO_KEY);
+		return key;
+	};
 	let client: Promise<DaytonaClient> | undefined;
 	const daytona = async () => {
-		const apiKey = process.env.DAYTONA_API_KEY;
-		if (!apiKey) throw new Error(NO_KEY);
+		const key = apiKey();
 		// A failed start is forgotten, so the next call tries again.
 		return (client ??= loadSdk()
-			.then(({ Daytona }) => new Daytona({ apiKey }))
+			.then(({ Daytona }) => new Daytona({ apiKey: key }).v2)
 			.catch((error) => {
 				client = undefined;
 				throw error;
 			}));
+	};
+	/** The first leaf region that serves amd64: images need a leaf region, and one that cannot run them never fails. */
+	const region = async () => {
+		const url = `${process.env.DAYTONA_V2_API_URL || (await loadSdk()).DEFAULT_V2_API_URL}/cpu-catalog`;
+		const response = await fetch(url, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(60_000) });
+		if (!response.ok) throw new Error(`Daytona CPU catalog: HTTP ${response.status} ${await response.text()}`);
+		const { arches } = (await response.json()) as { arches: { id: string; available: boolean; region_ids: string[] }[] };
+		const found = arches.find((a) => a.id === ARCH && a.available)?.region_ids[0];
+		if (!found) throw new Error(`no Daytona region serves ${ARCH}, the only architecture the daytona adapter supports`);
+		return found;
 	};
 	const get = async (id: string) => (await daytona()).get(id);
 	const running = async (id: string) => {
@@ -108,56 +156,98 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 		contract: ["dockerd"],
 
 		async ensureImage(environment, key, log, { rebuild = false } = {}) {
-			const client = await daytona();
-			const name = `${SNAPSHOT_PREFIX}${key}`;
-			const lookup = () =>
-				client.snapshot.get(name).catch((error) => {
-					if ((error as { statusCode?: number }).statusCode === 404) return undefined;
+			const { images } = await daytona();
+			const name = `${IMAGE_PREFIX}${key}`;
+			const timedOut = (status: string) =>
+				`Daytona image ${name} did not finish within ${BUILD_TIMEOUT_SECONDS / 60} minutes (still ${status}); a build Daytona has no ${ARCH} host for stays pending. Retry later or with --rebuild.`;
+			/** Waits for a build to settle; a timeout becomes a clear error. */
+			const settled = (image: DaytonaImage) =>
+				images.get(image.id, { wait: "ready", timeoutSeconds: BUILD_TIMEOUT_SECONDS }).catch((error) => {
+					if ((error as { code?: string }).code === "REQUEST_TIMEOUT") throw new Error(timedOut(image.status), { cause: error });
 					throw error;
 				});
-			let existing = await lookup();
-			if (!rebuild) {
-				// Another session may be building the same snapshot.
-				if (existing?.state && SNAPSHOT_PENDING_STATES.includes(existing.state)) log(`waiting for snapshot ${name} (${existing.state})`);
-				while (existing?.state && SNAPSHOT_PENDING_STATES.includes(existing.state)) {
-					await sleep(SNAPSHOT_POLL_MS);
-					existing = await lookup();
+			let existing = await images.get(name).catch((error) => {
+				if ((error as { statusCode?: number }).statusCode === 404) return undefined;
+				throw error;
+			});
+			if (!rebuild && existing) {
+				// Another session may be building the same image.
+				if (IMAGE_PENDING_STATES.includes(existing.status)) {
+					log(`waiting for image ${name} (${existing.status})`);
+					existing = await settled(existing);
 				}
-				if (existing?.state === "active") return name;
+				if (existing.status === "ready") return name;
 			}
-			// A rebuild, or a snapshot in a failed (or otherwise unusable) state.
-			if (existing) await client.snapshot.delete(name);
-			log(`building snapshot ${name} from ${environment.dir}${rebuild ? " (rebuild)" : ""}`);
-			// strictContext: the environment directory is the whole build context, as with docker build.
-			const image = (await loadSdk()).Image.fromDockerfile(join(environment.dir, "Dockerfile"), { strictContext: true });
+			// A rebuild, or an image in a failed (or otherwise unusable) state.
+			if (existing) await images.delete(existing.id);
+			log(`building image ${name} from ${environment.dir}${rebuild ? " (rebuild)" : ""}`);
+			const { ImageBuilder } = await loadSdk();
+			const buildRegion = await region();
+			// The context is a copy of the environment directory, only, with pi-sbx's entrypoint replacing the image's so
+			// any image stays up.
+			const context = await mkdtemp(join(tmpdir(), "pi-sbx-daytona-context-"));
+			let image: DaytonaImage;
+			try {
+				await cp(environment.dir, context, { recursive: true, verbatimSymlinks: true });
+				const dockerfile = await readFile(join(environment.dir, "Dockerfile"), "utf8");
+				await writeFile(join(context, "Dockerfile"), ImageBuilder.fromDockerfile(dockerfile).entrypoint("sleep", "infinity").toDockerfile());
+				image = await images.buildFromContext(context, { name, region: buildRegion, cpuArch: ARCH });
+			} finally {
+				await rm(context, { recursive: true, force: true });
+			}
+
 			const tail: string[] = [];
 			const onLogs = (chunk: string) => {
 				for (const line of chunk.split("\n")) {
-					if (/^(#\d+ \[|Step \d+\/|Creat(ing|ed) snapshot)/.test(line)) log(line);
+					if (/^(#\d+ \[|Step \d+\/)/.test(line)) log(line);
 					tail.push(line);
 					if (tail.length > BUILD_TAIL_LINES) tail.shift();
 				}
 			};
+			const following = new AbortController();
+			const logs = images
+				.followBuildLogs(image.id, { onLogs, signal: following.signal, timeoutSeconds: BUILD_TIMEOUT_SECONDS })
+				.catch(() => {});
+			let done: DaytonaImage;
 			try {
-				// The snapshot's entrypoint replaces the image's, so any image stays up (spike #3).
-				await client.snapshot.create({ name, image, entrypoint: ["sleep", "infinity"] }, { onLogs });
+				done = await settled(image);
 			} catch (error) {
-				await client.snapshot.delete(name).catch(() => {});
-				const message = error instanceof Error ? error.message : String(error);
-				const output = tail.join("\n");
-				const platform = /no match for platform/i.test(`${message}\n${output}`)
-					? "\nDaytona Sandboxes run on linux/amd64: the environment's base image has no amd64 variant."
-					: "";
-				throw new Error(`${message}\n${output}${platform}`, { cause: error });
+				following.abort();
+				await images.delete(image.id).catch(() => {});
+				throw error;
 			}
-			return name;
+			if (done.status === "ready") {
+				following.abort();
+				return name;
+			}
+			// A failed build: its log runs to the end.
+			await logs;
+			await images.delete(image.id).catch(() => {});
+			const message = `Daytona image ${name} ${done.status}: ${done.error ?? ""}`;
+			const output = tail.join("\n");
+			const platform = /no match for platform/i.test(`${message}\n${output}`)
+				? `\nDaytona Sandboxes run on linux/${ARCH}: the environment's base image has no ${ARCH} variant.`
+				: "";
+			throw new Error(`${message}\n${output}${platform}`);
 		},
 
 		async create(image) {
-			// Auto-stop off: the session stops its Sandbox on exit, and an idle stop would cut a live session off.
-			const sandbox = await (await daytona()).create({ snapshot: image, labels: allLabels, autoStopInterval: 0 });
+			const client = await daytona();
+			// An image boots only in the region it was built in.
+			const { region } = await client.images.get(image);
+			const sandbox = await client.create(image, {
+				labels: allLabels,
+				region,
+				cpuArch: ARCH,
+				// Commands run as root, like the docker adapters, whatever the image's USER.
+				user: "root",
+				// Stop and start need a persistent Sandbox.
+				persistent: true,
+				lifecyclePolicy: { timeoutSeconds: SANDBOX_TIMEOUT_SECONDS, onTimeout: "stop" },
+			});
 			try {
-				await check(sandbox, `mkdir -p ${WORKSPACE}\n${DOCKERD_START}`, [], "setup");
+				await check(sandbox, `mkdir -p ${WORKSPACE}`, [], "setup");
+				await dockerReady(sandbox);
 			} catch (error) {
 				await sandbox.delete().catch(() => {});
 				throw error;
@@ -172,7 +262,7 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 		async resume(id) {
 			const sandbox = await get(id);
 			await sandbox.start();
-			await check(sandbox, DOCKERD_START, [], "dockerd");
+			await dockerReady(sandbox);
 		},
 
 		async destroy(id) {
@@ -185,26 +275,22 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 			// The abort may have come during the lookup; once the command starts, the listener below covers it.
 			signal?.throwIfAborted();
 			const pidFile = `/tmp/pi-sbx-exec-${randomUUID()}.pid`;
-			// Env goes as the SDK's per-command env, never into the command text; timeout 0: no server-side limit.
-			// shortcut: output arrives once at the end (executeCommand does not stream); use session commands if streaming matters.
-			const run = sandbox.process.executeCommand(
-				`bash -c ${quote(EXEC_JOB)} bash ${quote(pidFile)} ${quote(command)} ${quote(EXEC_WRAPPER)} 2>/dev/null`,
-				cwd,
-				env,
-				0,
-			);
-			let onAbort = () => {};
-			const aborted = new Promise<never>((_, reject) => {
-				onAbort = () => {
-					sandbox.process.executeCommand(`sh -c ${quote(EXEC_KILL)} sh ${quote(pidFile)}`).catch(() => {});
-					reject(signal?.reason);
-				};
-				signal?.addEventListener("abort", onAbort, { once: true });
-			});
+			// The SDK's abort only ends the request; the command goes on, so kill its process group.
+			const onAbort = () => void check(sandbox, EXEC_KILL, [pidFile], "kill").catch(() => {});
+			signal?.addEventListener("abort", onAbort, { once: true });
 			try {
-				const { exitCode, result } = await Promise.race([run, aborted]);
-				if (result) onData?.(Buffer.from(result));
+				// Env goes as the SDK's per-command env, never into the command text.
+				// shortcut: output arrives once at the end (run does not stream); use process.start + streamLogs if streaming matters.
+				const { exitCode, reason, output } = await sandbox.process.run(
+					`bash -c ${quote(EXEC_JOB)} bash ${quote(pidFile)} ${quote(command)} ${quote(EXEC_WRAPPER)} 2>/dev/null`,
+					{ cwd, env, signal },
+				);
+				if (exitCode === undefined) throw new Error(`command in Daytona Sandbox ${id} ended without an exit code (${reason})`);
+				if (output) onData?.(Buffer.from(output));
 				return { exitCode };
+			} catch (error) {
+				signal?.throwIfAborted();
+				throw error;
 			} finally {
 				signal?.removeEventListener("abort", onAbort);
 			}
@@ -213,8 +299,14 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 		async send(id, tar, destination) {
 			const sandbox = await running(id);
 			const archive = `/tmp/pi-sbx-send-${randomUUID()}.tar`;
-			// The upload reads the stream to its end, even past tar's end-of-archive marker.
-			await sandbox.fs.uploadFileStream(tar, archive);
+			const dir = await mkdtemp(join(tmpdir(), "pi-sbx-daytona-send-"));
+			try {
+				// Written to the end of the stream, even past tar's end-of-archive marker.
+				await pipeline(tar, createWriteStream(join(dir, "send.tar")));
+				await sandbox.fs.uploadFile(join(dir, "send.tar"), archive);
+			} finally {
+				await rm(dir, { recursive: true, force: true });
+			}
 			await check(sandbox, 'mkdir -p "$1" && tar -x -C "$1" -f "$2"; s=$?; rm -f "$2"; exit $s', [destination, archive], "tar -x");
 		},
 
@@ -227,16 +319,34 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 				[source, archive],
 				"tar -c",
 			);
-			const stream = await sandbox.fs.downloadFileStream(archive);
-			stream.once("close", () => check(sandbox, 'rm -f "$1"', [archive], "rm").catch(() => {}));
+			const dir = await mkdtemp(join(tmpdir(), "pi-sbx-daytona-receive-"));
+			try {
+				await sandbox.fs.downloadFile(archive, join(dir, "receive.tar"));
+			} catch (error) {
+				await rm(dir, { recursive: true, force: true });
+				throw error;
+			} finally {
+				check(sandbox, 'rm -f "$1"', [archive], "rm").catch(() => {});
+			}
+			const stream = createReadStream(join(dir, "receive.tar"));
+			stream.once("close", () => void rm(dir, { recursive: true, force: true }));
 			return stream;
 		},
 
 		async list() {
 			const sandboxes: SandboxInfo[] = [];
-			for await (const { id, state = "" } of (await daytona()).list({ labels: allLabels })) {
+			for await (const sandbox of (await daytona()).searchIter({ labels: allLabels })) {
+				// Search is eventually consistent: a Sandbox resumed a moment ago may still read stopped there, and prune
+				// would delete it.
+				try {
+					await sandbox.refreshData();
+				} catch (error) {
+					if ((error as { statusCode?: number }).statusCode === 404) continue;
+					throw error;
+				}
+				const state = sandbox.state ?? "";
 				if (GONE_STATES.includes(state)) continue;
-				sandboxes.push({ id, state: STOPPED_STATES.includes(state) ? "stopped" : "running" });
+				sandboxes.push({ id: sandbox.id, state: STOPPED_STATES.includes(state) ? "stopped" : "running" });
 			}
 			return sandboxes;
 		},
@@ -246,6 +356,15 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 /** Runs `script` with sh in the Sandbox (`args` as $1…); rejects with its output unless it exits with 0. */
 async function check(sandbox: DaytonaSandbox, script: string, args: string[], what: string): Promise<void> {
 	const command = [`sh -c ${quote(script)} sh`, ...args.map(quote)].join(" ");
-	const { exitCode, result } = await sandbox.process.executeCommand(`${command} 2>&1`, "/", undefined, 0);
-	if (exitCode !== 0) throw new Error(`${what} in the Sandbox exited with ${exitCode}: ${result.trim()}`);
+	const { exitCode, output } = await sandbox.process.run(`${command} 2>&1`, { cwd: "/" });
+	if (exitCode !== 0) throw new Error(`${what} in the Sandbox exited with ${exitCode}: ${output.trim()}`);
+}
+
+/** Waits for the dockerd Daytona starts from the image; without one, the Contract check reports it with the others. */
+async function dockerReady(sandbox: DaytonaSandbox): Promise<void> {
+	try {
+		await sandbox.docker.waitUntilReady();
+	} catch (error) {
+		if ((error as { status?: { state?: string } }).status?.state !== "not_present") throw error;
+	}
 }
