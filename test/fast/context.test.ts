@@ -49,7 +49,7 @@ async function systemPrompt(h: Seam1) {
 
 const APPENDED = "Always answer in haiku (from APPEND_SYSTEM.md).";
 
-test("sandbox mode: the context block names the Sandbox, adapter, detected optional CLIs, commit rule and APPEND_SYSTEM.md", async () => {
+test("sandbox mode: the context block names the Sandbox, adapter, detected optional CLIs, commit rule, fetch rule and APPEND_SYSTEM.md", async () => {
 	const adapter = createTempDirAdapter();
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
