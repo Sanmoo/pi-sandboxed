@@ -188,7 +188,7 @@ export class SandboxConnection {
 				(usd) => this.showCost(ctx, usd === undefined ? undefined : usd < 0.01 ? "<$0.01" : `~$${usd.toFixed(2)}`),
 				(error) => {
 					// Any other failure keeps the last figure.
-					if ((error as { code?: string }).code !== CostEstimateNotPermittedError.CODE || !this.costTimer) return;
+					if ((error as { code?: string } | undefined)?.code !== CostEstimateNotPermittedError.CODE || !this.costTimer) return;
 					this.showCost(ctx, `cost: needs ${(error as CostEstimateNotPermittedError).permission}`);
 					this.unwatchCost();
 					setupLog(ctx)(`pi-sbx · Cost estimate unavailable: ${(error as Error).message}`, "warning");
