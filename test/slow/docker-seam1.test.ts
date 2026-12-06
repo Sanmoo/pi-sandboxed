@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { getDocsPath } from "@earendil-works/pi-coding-agent";
 import { createExtension } from "../../src/index.ts";
 import { prune } from "../../src/lifecycle.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
@@ -125,7 +126,7 @@ test("docker: prune removes stopped containers and keeps running ones", async ()
 	}
 });
 
-test("docker: a loaded skill is readable and runnable in the container at its host path", async () => {
+test("docker: a loaded skill and Pi's docs are readable in the container at their host paths", async () => {
 	const { home, skills } = skillsHome();
 	const skill = writeSkill(skills, "plain");
 	await withSession({ HOME: home }, async (h) => {
@@ -134,5 +135,7 @@ test("docker: a loaded skill is readable and runnable in the container at its ho
 		assert.match(read.text, /# plain/);
 		const script = await h.callTool("bash", { command: `bash ${join(skill, "scripts", "run.sh")}` });
 		assert.equal(script.text.trim(), "ran plain");
+		const docs = await h.callTool("read", { path: join(getDocsPath(), "extensions.md") });
+		assert.equal(docs.isError, false, docs.text);
 	});
 });

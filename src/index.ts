@@ -7,7 +7,7 @@ import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
 import { SandboxConnection, UNRESOLVED_ADAPTER, WORKSPACE } from "./sandbox.ts";
-import { mirrorSkills } from "./skills.ts";
+import { mirrorPromptedPaths } from "./mirror.ts";
 import { syncCommits } from "./sync.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
@@ -46,8 +46,10 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			const notice = sandbox.takeNotice();
 			return notice ? { message: { customType: "pi-sbx", content: notice, display: true } } : undefined;
 		});
-		// Skills are listed by host path: copy them into the Sandbox before the agent's first tool call.
-		pi.on("before_agent_start", (event, ctx) => mirrorSkills(sandbox, ctx, event.systemPromptOptions.skills ?? []));
+		// Skills and Pi's docs are listed by host path: copy them into the Sandbox before the agent's first tool call.
+		pi.on("before_agent_start", (event, ctx) =>
+			mirrorPromptedPaths(sandbox, ctx, event.systemPrompt, event.systemPromptOptions.skills ?? []),
+		);
 		pi.on("turn_end", (_event, ctx) => (sandbox.ownsSandbox ? syncCommits(sandbox, ctx) : undefined));
 		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type FauxResponseStep, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, getReadmePath } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../../src/lifecycle.ts";
 import { SandboxConnection } from "../../src/sandbox.ts";
 import { installDouble, installedDoublePath } from "../helpers/installed-double.ts";
@@ -103,8 +103,9 @@ test("parallel subagents see each other's changes in /workspace", async () => {
 	});
 });
 
-test("a subagent reads the skills the root copied into the Sandbox, without sending them again", async () => {
-	const adapter = createTempDirAdapter();
+test("a subagent reads the skills and Pi's docs the root copied into the Sandbox, without sending them again", async () => {
+	// Its own name: mirrors are remembered per adapter and Sandbox id, and earlier tests here also created sbx-1.
+	const adapter = createTempDirAdapter("double-mirror");
 	const { home, skills } = skillsHome();
 	const skill = writeSkill(skills, "plain");
 	const sends: string[] = [];
@@ -113,9 +114,10 @@ test("a subagent reads the skills the root copied into the Sandbox, without send
 	await withSubagents(
 		adapter,
 		async (h) => {
-			const results = await runChildren(h, { A: [`cat ${join(skill, "SKILL.md")}`] });
+			const results = await runChildren(h, { A: [`cat ${join(skill, "SKILL.md")}`, `head -c 100 ${getReadmePath()}`] });
 			assert.match(results.A![0]!.text, /# plain/);
-			assert.deepEqual(sends, ["/"], "only the root sent the skill");
+			assert.match(results.A![1]!.text, /pi.dev/);
+			assert.deepEqual(sends, ["/"], "only the root sent the skill and the docs");
 		},
 		{ HOME: home },
 	);
