@@ -19,9 +19,24 @@ export function sandboxBashTool(sandbox: SandboxConnection) {
 			const remote = createBashToolDefinition(WORKSPACE, { operations: bashOperations(sandbox, ctx) });
 			// Built-ins resolve paths against ctx.cwd, the host cwd.
 			const sandboxCtx: typeof ctx = Object.create(ctx, { cwd: { value: WORKSPACE } });
-			return remote.execute(toolCallId, params, signal, onUpdate, sandboxCtx);
+			return withMissingBinaryHint(await remote.execute(toolCallId, params, signal, onUpdate, sandboxCtx));
 		},
 	};
+}
+
+type BashResult = Awaited<ReturnType<ReturnType<typeof createBashToolDefinition>["execute"]>>;
+
+/** Host extensions may rewrite the command to call a host-only binary (#27): say where it is missing. */
+function withMissingBinaryHint(result: BashResult): BashResult {
+	const last = result.content.at(-1);
+	if (last?.type !== "text" || !/Command exited with code 127$/.test(last.text)) return result;
+	const bin = [...last.text.matchAll(/^.*: ([^\s:]+): command not found$/gm)].at(-1)?.[1];
+	if (!bin) return result;
+	const hint =
+		`\`${bin}\` is not installed in the Sandbox: commands run there, not on the host. ` +
+		`If you did not write \`${bin}\`, a host extension rewrote the command. ` +
+		"Install it in the Sandbox environment's Dockerfile (`.pi-sbx/Dockerfile`).";
+	return { ...result, content: [...result.content.slice(0, -1), { ...last, text: `${last.text}\n\n${hint}` }] };
 }
 
 export function bashOperations(sandbox: SandboxConnection, ctx: ExtensionContext): BashOperations {

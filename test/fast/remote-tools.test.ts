@@ -194,3 +194,20 @@ test("the model sees the remote built-ins and allowlisted tools, not other exten
 		{ extensions: [other] },
 	);
 });
+
+test("bash names a binary missing from the Sandbox, and leaves other results unchanged", async () => {
+	await withSandbox(async (h) => {
+		const missing = await h.callTool("bash", { command: "cd /workspace && no-such-tool status" });
+		assert.equal(missing.isError, true);
+		assert.match(missing.text, /`no-such-tool` is not installed in the Sandbox/);
+		assert.match(missing.text, /not on the host/);
+		assert.match(missing.text, /host extension/);
+		assert.match(missing.text, /\.pi-sbx\/Dockerfile/);
+
+		for (const command of ["exit 3", "exit 127", "echo fine"]) {
+			const result = await h.callTool("bash", { command });
+			assert.doesNotMatch(result.text, /not installed in the Sandbox/, command);
+		}
+		assert.equal((await h.callTool("bash", { command: "echo fine" })).text.trim(), "fine");
+	});
+});
