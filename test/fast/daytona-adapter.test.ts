@@ -1,6 +1,7 @@
 // The daytona adapter over a double of the Daytona SDK v2: image, region, labels, dockerd, credentials and refusal
 // without a key.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -763,6 +764,22 @@ test("daytona: send uploads the whole tar stream and extracts it; receive return
 		const [[, archive]] = double.of("downloadFile") as [[string, string]];
 		assert.ok(double.of("run").some(([, c]) => String(c).includes("tar -c") && String(c).includes(archive)));
 		assert.equal(String(await buffer(stream)), "");
+	});
+});
+
+test("daytona: send keeps a small archive from a host tar that exits while the Sandbox is looked up", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		const dir = tempDir("small-upload");
+		writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
+		// Long enough for tar to exit: Node then drains a child's stdout nobody reads yet.
+		double.hooks.get = () => new Promise((resolve) => setTimeout(resolve, 200));
+		const tar = spawn("tar", ["-c", "-C", dir, "-f", "-", "--", "Dockerfile"], { stdio: ["ignore", "pipe", "ignore"] });
+		await adapter.send(id, tar.stdout, "/workspace/in");
+		const [[, , content]] = double.of("uploadFile") as [[string, string, string]];
+		assert.equal(content.length, 10240, "the whole archive was uploaded");
 	});
 });
 
