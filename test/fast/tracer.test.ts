@@ -73,6 +73,11 @@ test("an unreachable Sandbox makes bash fail clearly and nothing runs on the hos
 		assert.equal(existsSync(join(h.cwd, "marker")), false);
 		assert.equal(h.ui.statuses.get("pi-sbx"), "sbx · double · unreachable");
 		assert.equal(h.shutdowns(), 0, "a Sandbox lost mid-session keeps the session open");
+
+		await adapter.resume(sandbox!.id);
+		const again = await h.callTool("bash", { command: "true" });
+		assert.equal(again.isError, false, again.text);
+		assert.equal(h.ui.statuses.get("pi-sbx"), "sbx · double · running", "the status recovers once the Sandbox answers");
 	});
 });
 

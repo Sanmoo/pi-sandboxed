@@ -163,7 +163,13 @@ export class SandboxConnection {
 	): Promise<T> {
 		if (!this.sandbox) throw new SandboxUnreachableError(this.adapterName, this.failure);
 		try {
-			return await operation(this.sandbox.adapter, this.sandbox.id);
+			const result = await operation(this.sandbox.adapter, this.sandbox.id);
+			// A Sandbox that answers again is running again; otherwise one failure would mark it unreachable for good.
+			if (this.failure) {
+				this.failure = undefined;
+				this.setStatus(ctx, "running");
+			}
+			return result;
 		} catch (error) {
 			if (signal?.aborted) throw error;
 			this.fail(ctx, error);
