@@ -1,0 +1,69 @@
+# pi-sandboxed
+
+A [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) extension that runs a session's tools, subagents included, inside a Sandbox. See `GLOSSARY.md` for the vocabulary and `docs/adr/` for the decisions.
+
+Status: early, not yet released. The extension is inert unless `PI_SBX=1` (set by `pi-sbx`); with it, the session's file and shell tools run in a Sandbox of the `docker`, `docker-dind` or `daytona` adapter.
+
+## Install
+
+Install the extension pinned to an exact version, so a new release never changes your sandbox sessions until you choose to, and the `pi-sbx` launcher with the same version:
+
+```sh
+pi install npm:pi-sandboxed@<version>   # an exact version, e.g. 1.2.3, never a range
+npm install -g pi-sandboxed@<version>   # puts pi-sbx on your PATH
+```
+
+## Usage
+
+```sh
+pi-sbx [--adapter docker|docker-dind|daytona] [--rebuild] [pi arguments...]
+```
+
+`pi-sbx` starts `pi` with `PI_SBX=1`, the chosen adapter in `PI_SBX_ADAPTER`, and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, a prompt) goes to `pi` unchanged. Without `--adapter`, the adapter is `adapter` from `~/.config/pi-sbx/config.json` (`$XDG_CONFIG_HOME/pi-sbx`, or `$PI_SBX_CONFIG_DIR`), else `docker`.
+
+### Sandbox environment
+
+The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfile`; your default environment, the `<config dir>/environment/` directory (its `Dockerfile`; a notice says it is used); the minimal built-in one (`environment/`, or `environment-dockerd/` for adapters that need `dockerd`, so `docker-dind` works on first use). Only that directory is the build context, and the Dockerfile is built as-is. The image is reused until a file in the directory changes; `--rebuild` builds it again, pulling the base image. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
+
+If setting up a new Sandbox fails (image build, Contract check, checkout copy), the failing step and its cause are shown, the session does not open and `pi-sbx` exits non-zero. A Sandbox that becomes unreachable later (stopped, crashed) leaves the session open, but its tools refuse to run until you reopen it.
+
+### Commits made in the Sandbox
+
+After every turn, new commits in the Sandbox are fetched into your repository as `refs/sbx/<session>/<branch>`, which git resolves as `sbx/<session>/<branch>` (`git log sbx/<session>/<branch>`, `git cherry-pick sbx/<session>/<branch>`). They are never branches, so your checkout and branches are left alone. Credentials in your `origin` URL are not copied into the Sandbox.
+
+### GitHub credential
+
+Run `pi-sbx github-setup` in a checkout whose `origin` is on GitHub. It opens (and prints) GitHub's fine-grained token page prefilled with a name, 90-day expiry and the permissions the agent needs: contents, pull requests, actions and workflows write (push, PRs and reviews, rerunning jobs, pushing workflow files) and checks read (`gh pr checks`); metadata read is implied. GitHub cannot preselect the repository: under "Repository access" choose "Only select repositories" and pick yours. Paste the token (it is not shown); it is checked against the repository with requests that change nothing, and saved in `<config dir>/github/<owner>/<repo>` (owner-only) only when nothing is missing. Otherwise the message lists what is. `PI_SBX_GITHUB_API` overrides the API URL (tests use a local fake).
+
+### Adapters
+
+- `docker`: an unprivileged container without the host's Docker socket.
+- `docker-dind`: the same, but `--privileged`, with the image's own `dockerd` started after the Sandbox is created (and on every resume), so the agent can build and run containers. The inner daemon's data lives in an anonymous volume removed with the Sandbox. A privileged container is not an isolation boundary against a hostile agent; use it only when the task needs Docker.
+- `daytona`: a remote Sandbox on [Daytona](https://www.daytona.io), created from a snapshot named `pi-sbx-<Environment key>` that is built from the Sandbox environment the first time it is used (only the environment directory is uploaded as build context). It needs a Daytona API key in `DAYTONA_API_KEY` on your machine; without it the session does not open. The key is used only by pi-sbx on your machine and never enters the Sandbox. Commands run as root, with the image's `dockerd` started after the Sandbox is created and on every resume. Daytona runs `linux/amd64` only, so the environment's base image needs an amd64 variant. The Sandbox has no idle auto-stop: it stops when the session ends (`pi-sbx prune` deletes stopped ones), so a crashed `pi` leaves it running and billed until you stop it in Daytona. Command output arrives when the command ends, not as it runs.
+
+## File transfer
+
+The agent can ask to move files between your computer and the Sandbox, and you approve each request, change its path, or decline:
+
+- `request_upload` copies a host file or directory (relative to your working directory) into a Sandbox directory (default `/workspace`). The dialog shows the agent's reason.
+- `offer_download` copies a Sandbox file or directory into a host directory (default your working directory). An existing host path is replaced only after a second confirmation. Links and special files from the Sandbox are dropped, and setuid and group/world-write bits are cleared.
+
+Without an interactive session (print mode) there is nobody to approve, so both tools refuse. You can move files yourself with `/sbx-upload <host path> [sandbox dir]` and `/sbx-download <sandbox path> [host dir]` (quote paths with spaces).
+
+Subagents' requests are approved in your session. pi-subagents gives a child only the tools its agent type lists, so children of the default types (`general-purpose`, `Explore`, `Plan`) do not have these tools at all. To let a custom agent request transfers, list them in its frontmatter: `tools: read, bash, request_upload, offer_download`.
+
+## Development
+
+Requires Node ≥ 22.18 (runs TypeScript directly).
+
+```sh
+npm install
+npm test           # fast tier: offline Seam 1 sessions over a temp-dir double adapter
+npm run test:slow  # slow tier: real adapters (Docker)
+npm run test:daytona  # opt-in, outside the gate: the daytona adapter against the real API (needs DAYTONA_API_KEY; costs money)
+npm run typecheck
+```
+
+## License notices
+
+`src/adapters/daytona.ts` contains code derived from `@daytona/pi` (Apache-2.0); see `NOTICE` and `LICENSES/Apache-2.0.txt`.

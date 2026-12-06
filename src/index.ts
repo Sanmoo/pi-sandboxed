@@ -1,0 +1,64 @@
+// pi-sandboxed: inert in ordinary sessions; with PI_SBX=1 the session's tools run in a Sandbox.
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { SandboxAdapter } from "./adapter.ts";
+import { createDaytonaAdapter } from "./adapters/daytona.ts";
+import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
+import { applyActiveTools } from "./active-tools.ts";
+import { refuseOutsideSandboxMode } from "./refuse.ts";
+import { CONTEXT_SECTION, contextBlock } from "./context.ts";
+import { SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { syncCommits } from "./sync.ts";
+import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
+import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
+import { sandboxGrepTool } from "./tools/grep.ts";
+import { registerTransfer } from "./transfer.ts";
+
+export const DEFAULT_ADAPTER = "docker";
+
+/** Builds the extension over a set of Sandbox adapters, keyed by the name `PI_SBX_ADAPTER` selects. */
+export function createExtension(adapters: Record<string, SandboxAdapter>) {
+	return (pi: ExtensionAPI) => {
+		if (process.env.PI_SBX !== "1") return refuseOutsideSandboxMode(pi);
+
+		const sandbox = new SandboxConnection(process.env.PI_SBX_ADAPTER || DEFAULT_ADAPTER, adapters, (type, data) =>
+			pi.appendEntry(type, data),
+		);
+		pi.registerTool(sandboxBashTool(sandbox));
+		pi.registerTool(sandboxReadTool(sandbox));
+		pi.registerTool(sandboxWriteTool(sandbox));
+		pi.registerTool(sandboxEditTool(sandbox));
+		pi.registerTool(sandboxLsTool(sandbox));
+		pi.registerTool(sandboxFindTool(sandbox));
+		pi.registerTool(sandboxGrepTool(sandbox));
+		registerTransfer(pi, sandbox);
+		pi.on("session_start", (_event, ctx) => {
+			applyActiveTools(pi, ctx);
+			return sandbox.start(ctx);
+		});
+		// A root whose Sandbox setup failed is shutting down; in print mode (no shutdown) its prompts must not run.
+		pi.on("input", () => (sandbox.setupFailed ? { action: "handled" as const } : undefined));
+		// Tools registered later (e.g. MCP tools after connecting) are active on registration: re-apply every run.
+		pi.on("before_agent_start", (_event, ctx) => applyActiveTools(pi, ctx));
+		pi.on("before_agent_start", () => {
+			const notice = sandbox.takeNotice();
+			return notice ? { message: { customType: "pi-sbx", content: notice, display: true } } : undefined;
+		});
+		pi.on("turn_end", (_event, ctx) => (sandbox.ownsSandbox ? syncCommits(sandbox, ctx) : undefined));
+		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
+		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.
+		pi.on("before_agent_start", (event) => {
+			event.systemPromptOptions.sections[CONTEXT_SECTION] = contextBlock(sandbox.adapterName, sandbox.optionalClis ?? []);
+		});
+		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
+		pi.on("user_bash", (_event, ctx) => {
+			const operations = bashOperations(sandbox, ctx);
+			return { operations: { exec: (command, _hostCwd, options) => operations.exec(command, WORKSPACE, options) } };
+		});
+	};
+}
+
+export default createExtension({
+	docker: createDockerAdapter(),
+	"docker-dind": createDockerDindAdapter(),
+	daytona: createDaytonaAdapter(),
+});

@@ -1,0 +1,46 @@
+{
+  "name": "pi-sandboxed",
+  "version": "0.0.0",
+  "description": "Pi extension that runs a session's tools, subagents included, inside a Sandbox",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "bin": {
+    "pi-sbx": "./bin/pi-sbx.js"
+  },
+  "files": [
+    "bin",
+    "environment",
+    "environment-dockerd",
+    "src",
+    "LICENSES",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test \"test/fast/**/*.test.ts\"",
+    "test:slow": "node --test --test-concurrency=1 \"test/slow/**/*.test.ts\"",
+    "test:daytona": "node --test --test-concurrency=1 \"test/remote/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "typebox": ">=1.3.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@gotgenes/pi-subagents": "25.0.5",
+    "@types/node": "26.6.11",
+    "typebox": "1.3.27",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "@daytonaio/sdk": "0.238.0"
+  }
+}

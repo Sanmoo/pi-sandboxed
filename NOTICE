@@ -1,0 +1,14 @@
+pi-sandboxed
+
+This product includes software derived from @daytona/pi
+(https://github.com/daytona/integrations, packages/pi-extension), licensed under the
+Apache License, Version 2.0 (see LICENSES/Apache-2.0.txt). The derived portions are in
+src/adapters/daytona.ts and were modified for pi-sandboxed.
+
+Its NOTICE reads:
+
+  Daytona
+  Copyright the various Daytona software authors.
+
+  The initial developer of the software is Daytona Platforms, Inc. (https://daytona.io).
+  Copyright Daytona Platforms, Inc. All Rights Reserved.

@@ -1,0 +1,100 @@
+// The `pi-sbx` command: starts `pi` in sandbox mode, or runs one of pi-sbx's own subcommands.
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDaytonaAdapter } from "./adapters/daytona.ts";
+import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
+import { readConfig } from "./config.ts";
+import { githubSetup } from "./github-setup.ts";
+import { prune } from "./lifecycle.ts";
+
+export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
+
+/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
+const subcommands: Record<string, (args: string[]) => Promise<number>> = {
+	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key.
+	prune: async () => {
+		const adapters = {
+			docker: createDockerAdapter(),
+			"docker-dind": createDockerDindAdapter(),
+			...(process.env.DAYTONA_API_KEY && { daytona: createDaytonaAdapter() }),
+		};
+		const failures = await prune(adapters, (line) => console.log(line));
+		return failures ? 1 : 0;
+	},
+	"github-setup": githubSetup,
+};
+
+/** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
+const valueFlags = ["--adapter", "--depth"];
+/** pi-sbx's own flags without a value (set to "1" in `flags`). */
+const booleanFlags = ["--rebuild"];
+
+/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`, `--rebuild`) from the arguments passed to `pi` unchanged. */
+function parseArgs(args: string[]): { flags: Record<string, string>; rest: string[] } {
+	const flags: Record<string, string> = {};
+	const rest: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const [name, inline] = args[i].split(/=(.*)/s);
+		if (booleanFlags.includes(args[i])) flags[args[i]] = "1";
+		else if (!valueFlags.includes(name)) rest.push(args[i]);
+		else if (inline !== undefined) flags[name] = inline;
+		else if (i + 1 < args.length) flags[name] = args[++i];
+		else throw new Error(`${name} needs a value`);
+	}
+	return { flags, rest };
+}
+
+export async function main(args: string[]): Promise<number> {
+	const subcommand = subcommands[args[0]];
+	if (subcommand) return subcommand(args.slice(1));
+
+	const { flags, rest } = parseArgs(args);
+	const adapter = flags["--adapter"] ?? readConfig().adapter ?? "docker";
+	if (!ADAPTER_NAMES.includes(adapter)) {
+		throw new Error(`Unknown adapter "${adapter}"; expected one of: ${ADAPTER_NAMES.join(", ")}`);
+	}
+	const depth = flags["--depth"];
+	if (depth !== undefined && !/^[1-9]\d*$/.test(depth)) throw new Error(`--depth needs a positive integer, got "${depth}"`);
+	// Pi expands a leading ~ in both variables.
+	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
+	const env = {
+		...process.env,
+		PI_SBX: "1",
+		PI_SBX_ADAPTER: adapter,
+		// The extension, not the launcher, builds the image.
+		PI_SBX_REBUILD: flags["--rebuild"],
+		// Copied history depth (#9); the extension reads it when it creates a Sandbox.
+		...(depth && { PI_SBX_DEPTH: depth }),
+		// Sandbox sessions live apart from ordinary ones, so plain `pi -c` never reopens one.
+		PI_CODING_AGENT_SESSION_DIR: join(agentDir, "sbx-sessions"),
+	};
+	// The extension writes here when the session's Sandbox setup failed (it cannot set Pi's exit code itself).
+	const temp = mkdtempSync(join(tmpdir(), "pi-sbx-"));
+	const failureFile = join(temp, "failure");
+	try {
+		const code = await runPi(rest, { ...env, PI_SBX_FAILURE_FILE: failureFile });
+		if (!existsSync(failureFile)) return code;
+		process.stderr.write(readFileSync(failureFile, "utf8"));
+		return code || 1;
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+}
+
+function runPi(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("pi", args, { stdio: "inherit", env });
+		// The terminal already sends Ctrl-C to pi (same process group): only keep it from killing pi-sbx.
+		const forward = (signal: NodeJS.Signals) => signal !== "SIGINT" && child.kill(signal);
+		const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+		for (const signal of signals) process.on(signal, forward);
+		child.on("error", (error) => reject(new Error(`Could not start pi: ${error.message}`)));
+		child.on("exit", (code, signal) => {
+			for (const s of signals) process.off(s, forward);
+			// Shell convention for a child killed by a signal.
+			resolve(code ?? 128 + (signal ? constants.signals[signal] : 0));
+		});
+	});
+}

@@ -1,0 +1,160 @@
+// The user's checkout entering a new Sandbox: one tar with the current branch's history plus the working-tree
+// files that differ from it (and the configured `carry` paths), cloned into /workspace; then the post-copy command.
+import { execFile } from "node:child_process";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import type { SandboxAdapter } from "./adapter.ts";
+import { readConfig } from "./config.ts";
+import type { SetupLog } from "./setup.ts";
+import { quote } from "./shell.ts";
+
+export interface CheckoutSource {
+	/** Host directory the session runs in; its git repository is what gets copied. */
+	cwd: string;
+	/** Copy only the last `depth` commits (`pi-sbx --depth <n>`). */
+	depth?: number;
+	/** Ignored paths, relative to the repository root, copied anyway (e.g. a code index). */
+	carry?: string[];
+	/** Command run in /workspace after the copy; its failure is only a warning. */
+	postCopy?: string;
+}
+
+/** The checkout source of a session in `cwd`: `--depth` from the launcher, `carry`/`postCopy` from the config file. */
+export function checkoutSource(cwd: string): CheckoutSource {
+	const { carry, postCopy } = readConfig();
+	if (carry !== undefined && !(Array.isArray(carry) && carry.every((p) => typeof p === "string"))) {
+		throw new Error("pi-sbx config: carry must be a list of paths");
+	}
+	if (postCopy !== undefined && typeof postCopy !== "string") throw new Error("pi-sbx config: postCopy must be a string");
+	const depth = process.env.PI_SBX_DEPTH ? Number(process.env.PI_SBX_DEPTH) : undefined;
+	return { cwd, depth, carry, postCopy };
+}
+
+/** Where the tar is extracted in the Sandbox; paths are relative to `/` (see `quotedFromRoot` in tools/remote.ts). */
+const STAGING = "tmp/pi-sbx-checkout";
+const HISTORY_BUNDLE = ".pi-sbx-history.bundle";
+const HISTORY_SHALLOW = ".pi-sbx-history.git";
+const DELETED = ".pi-sbx-deleted";
+
+const run = promisify(execFile);
+const git = async (cwd: string, ...args: string[]) =>
+	(await run("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 })).stdout;
+const gitOrUndefined = (cwd: string, ...args: string[]) => git(cwd, ...args).then((out) => out.trim(), () => undefined);
+const nulList = (out: string) => out.split("\0").filter(Boolean);
+
+/**
+ * Copies the checkout into a just-created Sandbox, then runs the post-copy command. Only a new Sandbox gets it:
+ * reattaching an existing one never calls this.
+ *
+ * Records the sync baseline for the outgoing sync: `refs/pi-sbx/synced/<branch>` in the Sandbox's repository points
+ * at the copied commit, which the host already has.
+ */
+export async function copyCheckout(adapter: SandboxAdapter, id: string, source: CheckoutSource, log: SetupLog) {
+	log("pi-sbx · checkout…");
+	const root = await gitOrUndefined(source.cwd, "rev-parse", "--show-toplevel");
+	if (!root) {
+		log(`pi-sbx · checkout: skipped, ${source.cwd} is not a git repository`);
+		return;
+	}
+	const temp = mkdtempSync(join(tmpdir(), "pi-sbx-checkout-"));
+	try {
+		const staging = join(temp, "staging");
+		mkdirSync(staging);
+		const head = await gitOrUndefined(root, "rev-parse", "--verify", "-q", "HEAD");
+		const branch = await gitOrUndefined(root, "symbolic-ref", "-q", "--short", "HEAD");
+		const origin = await gitOrUndefined(root, "remote", "get-url", "origin");
+
+		// History: a bundle of the branch, or a shallow bare clone (bundles cannot be shallow).
+		let history: string | undefined;
+		if (head && source.depth) {
+			history = HISTORY_SHALLOW;
+			const only = branch ? ["--branch", branch] : [];
+			await git(root, "clone", "-q", "--bare", "--no-local", "--single-branch", "--depth", String(source.depth), ...only, root, join(staging, history));
+		} else if (head) {
+			history = HISTORY_BUNDLE;
+			await git(root, "bundle", "create", "-q", join(staging, history), "HEAD", ...(branch ? [`refs/heads/${branch}`] : []));
+		}
+
+		// Working-tree files that differ from HEAD (staged or not), and untracked ones outside .gitignore.
+		const changed = nulList(head ? await git(root, "diff", "--name-only", "-z", "--no-renames", "HEAD") : await git(root, "ls-files", "-z", "--cached"));
+		const untracked = nulList(await git(root, "ls-files", "-z", "--others", "--exclude-standard"));
+		const present = (path: string) => existsSync(join(root, path));
+		const deleted = changed.filter((path) => !present(path));
+		const carried = (source.carry ?? []).filter(present);
+		const missing = (source.carry ?? []).filter((path) => !present(path));
+		const files = [...changed.filter(present), ...untracked, ...carried];
+		if (deleted.length > 0) writeFileSync(join(staging, DELETED), `${deleted.join("\0")}\0`);
+		writeFileSync(join(temp, "files"), files.map((f) => `${f}\0`).join(""));
+
+		const extra = [...carried, ...missing.map((path) => `${path} (missing, skipped)`)];
+		log(`pi-sbx · extra paths: ${extra.length > 0 ? extra.join(", ") : "none"}`);
+
+		const tar = join(temp, "checkout.tar");
+		const meta = [history, deleted.length > 0 ? DELETED : undefined].filter((name) => name !== undefined);
+		await run("tar", ["-cf", tar, "-C", staging, ...meta, "-C", root, "--null", "-T", join(temp, "files")]);
+		await adapter.send(id, createReadStream(tar), `/${STAGING}`);
+
+		const s = quote(STAGING);
+		const script = [
+			"set -e",
+			history
+				? `git -c advice.detachedHead=false clone -q ${s}/${history} workspace && git -C workspace remote remove origin`
+				: "git init -q workspace",
+			origin ? `git -C workspace remote add origin ${quote(withoutCredentials(origin))}` : "",
+			history && branch ? `git -C workspace update-ref ${quote(`refs/pi-sbx/synced/${branch}`)} HEAD` : "",
+			deleted.length > 0 ? `while IFS= read -r -d '' f; do rm -f -- "workspace/$f"; done < ${s}/${DELETED}` : "",
+			`rm -rf ${s}/${HISTORY_BUNDLE} ${s}/${HISTORY_SHALLOW} ${s}/${DELETED}`,
+			`cp -a ${s}/. workspace/`,
+			`rm -rf ${s}`,
+		].filter(Boolean);
+		const result = await execCollect(adapter, id, script.join("\n"), "/");
+		if (result.exitCode !== 0) throw new Error(`applying the checkout failed (exit ${result.exitCode}): ${result.output}`);
+
+		const what = `${branch ?? (head ? "detached HEAD" : "no commits")}${source.depth && head ? `, depth ${source.depth}` : ""}`;
+		log(`pi-sbx · checkout: ${formatSize(statSync(tar).size)} (${what}, ${files.length - carried.length} changed or untracked files)`);
+	} catch (error) {
+		log(`pi-sbx · checkout: failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+		throw error;
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+
+	if (source.postCopy) {
+		log(`pi-sbx · post-copy: ${source.postCopy}…`);
+		const { exitCode, output } = await execCollect(adapter, id, source.postCopy, "/workspace");
+		if (exitCode === 0) log("pi-sbx · post-copy: ok");
+		else log(`pi-sbx · post-copy: failed (exit ${exitCode}), continuing: ${output}`, "warning");
+	}
+}
+
+/**
+ * `url` without the credentials a host may keep in it (`https://user:token@…`): http(s) loses all userinfo (a
+ * token can be the user name), other URLs only the password (`ssh://git@…` needs its user). Non-URLs are unchanged.
+ */
+export function withoutCredentials(url: string): string {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return url; // scp-like `git@host:path` or a local path: no password possible
+	}
+	if (!parsed.password && !(parsed.username && /^https?:$/.test(parsed.protocol))) return url;
+	parsed.password = "";
+	if (/^https?:$/.test(parsed.protocol)) parsed.username = "";
+	return parsed.href;
+}
+
+/** Runs a command, keeping the last 2000 characters of its output. */
+async function execCollect(adapter: SandboxAdapter, id: string, command: string, cwd: string) {
+	let output = "";
+	const { exitCode } = await adapter.exec(id, command, { cwd, env: {}, onData: (d) => (output = (output + d).slice(-2000)) });
+	return { exitCode, output: output.trim() };
+}
+
+function formatSize(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
