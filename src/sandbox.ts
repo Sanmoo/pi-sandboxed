@@ -143,13 +143,18 @@ export class SandboxConnection {
 		try {
 			await sandbox.adapter.stop(sandbox.id);
 		} catch (error) {
+			if (this.sandbox !== sandbox) return false;
 			setupLog(ctx)(`pi-sbx · could not stop the idle Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : String(error)}`, "warning");
-			if (this.sandbox === sandbox) this.keepAlive(ctx, sandbox);
+			this.keepAlive(ctx, sandbox);
 			return false;
 		}
-		this.notice =
-			`The Sandbox was stopped after ${minutes} minutes without activity and is started again on use: ` +
+		// Shut down meanwhile: the session is gone.
+		if (this.sandbox !== sandbox) return true;
+		const notice =
+			`The Sandbox was stopped after ${minutes} minute${minutes === 1 ? "" : "s"} without activity and is started again on use: ` +
 			"processes that were running in it (dev servers, background jobs) ended; files were kept.";
+		// Kept with a notice not yet told (a lost Sandbox), and told once however many idle stops come before the next run.
+		if (!this.notice?.includes(notice)) this.notice = [this.notice, notice].filter(Boolean).join("\n\n");
 		this.setStatus(ctx, "stopped (idle)");
 		return true;
 	}
@@ -160,7 +165,7 @@ export class SandboxConnection {
 		try {
 			await sandbox.adapter.resume(sandbox.id);
 		} catch (error) {
-			this.fail(ctx, error);
+			if (this.sandbox === sandbox) this.fail(ctx, error);
 			throw error;
 		}
 		// Shut down meanwhile: nothing to keep alive.
@@ -351,15 +356,15 @@ export class SandboxConnection {
 
 	/**
 	 * Best-effort work: runs `operation` against the Sandbox if there is one (undefined otherwise); a failure is
-	 * thrown to the caller but does not mark the Sandbox unreachable.
+	 * thrown to the caller but does not mark the Sandbox unreachable. The operation awaits `ready` before it reaches
+	 * the Sandbox, which resumes an idle-stopped one: work that finds nothing to do does not wait for that.
 	 */
-	async attempt<T>(operation: (adapter: SandboxAdapter, id: string) => Promise<T>): Promise<T | undefined> {
+	async attempt<T>(operation: (adapter: SandboxAdapter, id: string, ready: () => Promise<void>) => Promise<T>): Promise<T | undefined> {
 		const sandbox = this.sandbox;
 		if (!sandbox) return undefined;
 		const release = sandbox.idle?.hold();
 		try {
-			await sandbox.idle?.ready();
-			return await operation(sandbox.adapter, sandbox.id);
+			return await operation(sandbox.adapter, sandbox.id, async () => sandbox.idle?.ready());
 		} finally {
 			release?.();
 		}

@@ -81,6 +81,29 @@ test("without session activity the Sandbox is stopped, Pi stays open and the nex
 	});
 });
 
+test("a prompt starts the resume, which runs while the model writes its first response", async () => {
+	const adapter = counting();
+	let open!: () => void;
+	const gate = new Promise<void>((resolve) => (open = resolve));
+	const { resume } = adapter;
+	let asked = 0;
+	adapter.resume = (id) => (asked++, gate.then(() => resume(id)));
+	await session(adapter, async (h) => {
+		await idleStopped(h, adapter);
+		let atModel: { asked: number; resumed: number; status?: string } | undefined;
+		h.faux.setResponses([
+			() => {
+				atModel = { asked, resumed: adapter.resumes, status: status(h) };
+				open();
+				return fauxAssistantMessage(fauxText("ok"));
+			},
+		]);
+		await h.session.prompt("hello");
+		assert.deepEqual(atModel, { asked: 1, resumed: 0, status: "sbx · double · resuming" }, "the model was asked while the resume was in flight");
+		await until("running again", () => status(h) === "sbx · double · running");
+	});
+});
+
 test("the agent is told once, in its next run, that processes ended and files were kept", async () => {
 	const adapter = counting();
 	await session(adapter, async (h) => {

@@ -51,6 +51,8 @@ export class IdleStop {
 			if (!this.stopped || this.closed) return;
 			await this.hooks.resume();
 			this.stopped = false;
+			// The clock restarts from the resume, not from the activity that asked for it.
+			this.arm();
 		});
 	}
 
