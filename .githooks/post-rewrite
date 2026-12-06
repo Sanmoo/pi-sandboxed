@@ -1,0 +1,4 @@
+#!/bin/sh
+# git pull --rebase: same as post-merge; an amend changes no dependencies.
+[ "$1" = rebase ] && exec "$(dirname "$0")/post-merge"
+exit 0
