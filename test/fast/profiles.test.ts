@@ -127,6 +127,7 @@ test("an invalid profile setup does not open the session, with a clear cause and
 	const cases: [string, Record<string, string>, Record<string, string>, RegExp][] = [
 		["invalid JSON", { ".pi-sbx/config.json": "{ profiles: " }, {}, /invalid project config .*config\.json/],
 		["unknown adapter", config({ profiles: { p: { adapter: "podman" } } }), {}, /unknown Sandbox adapter "podman"; expected one of: double, other/],
+		["unknown adapter in another profile", { ...lean, ...config({ default: "a", profiles: { ...two, c: { adapter: "podman" } } }) }, {}, /profile "c": unknown Sandbox adapter "podman"; expected one of: double, other/],
 		["missing default", { ...lean, ...config({ default: "nope", profiles: two }) }, {}, /default profile "nope".*profiles: a, b/],
 		["several profiles, no default", { ...lean, ...config({ profiles: two }) }, {}, /several profiles \(a, b\) and no "default"/],
 		["unknown -P", { ...lean, ...config({ default: "a", profiles: two }) }, { PI_SBX_PROFILE: "c" }, /profile "c" not found.*profiles: a, b/],

@@ -58,7 +58,7 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 				`and declare a profile in .pi-sbx/config.json, e.g. {"profiles": {"<name>": {"adapter": "docker", "environment": "<name>"}}}`,
 		);
 	}
-	const project = readProjectConfig(join(dir, "config.json"));
+	const project = readProjectConfig(join(dir, "config.json"), Object.keys(adapters));
 	if (!project) {
 		if (request.profile !== undefined) throw new Error(`profile "${request.profile}" not found: ${join(dir, "config.json")} does not exist`);
 		const adapterName = request.adapter ?? readConfig().adapter ?? DEFAULT_ADAPTER;
@@ -108,8 +108,8 @@ function globalIdleStopMinutes(): number | undefined {
 	return minutes;
 }
 
-/** The project config in `file`, undefined when there is none; a malformed one throws. */
-function readProjectConfig(file: string): ProjectConfig | undefined {
+/** The project config in `file`, undefined when there is none; a malformed one, or a profile naming none of `adapterNames`, throws. */
+function readProjectConfig(file: string, adapterNames: string[]): ProjectConfig | undefined {
 	if (!existsSync(file)) return undefined;
 	let config: unknown;
 	try {
@@ -127,6 +127,9 @@ function readProjectConfig(file: string): ProjectConfig | undefined {
 	if (!isObject(config.profiles) || Object.keys(config.profiles).length === 0) throw invalid(`"profiles" must name at least one profile`);
 	for (const [name, profile] of Object.entries(config.profiles)) {
 		if (!isObject(profile) || typeof profile.adapter !== "string") throw invalid(`profile "${name}" needs an "adapter"`);
+		if (!adapterNames.includes(profile.adapter)) {
+			throw invalid(`profile "${name}": unknown Sandbox adapter "${profile.adapter}"; expected one of: ${adapterNames.join(", ")}`);
+		}
 		// A plain directory name keeps every environment inside `.pi-sbx/`.
 		if (profile.environment !== undefined && (typeof profile.environment !== "string" || !/^(?!\.\.?$)[^/\\]+$/.test(profile.environment))) {
 			throw invalid(`profile "${name}": "environment" must be the name of a directory in .pi-sbx/`);
