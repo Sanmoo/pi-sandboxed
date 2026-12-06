@@ -17,7 +17,7 @@ export interface Config {
 	postCopy?: string;
 	/**
 	 * Minutes without activity after which a remote Sandbox stops (default 10); the open root session keeps it alive.
-	 * Read by adapters that implement `keepAlive`; the others ignore it.
+	 * A profile's own `idleStopMinutes` overrides it. Read by adapters that implement `keepAlive`; the others ignore it.
 	 */
 	idleStopMinutes?: number;
 }

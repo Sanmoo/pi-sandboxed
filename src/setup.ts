@@ -25,7 +25,7 @@ export interface OpenedSandbox {
  * `PI_SBX_REBUILD=1` (`pi-sbx --rebuild`) forces the build.
  */
 export async function openSandbox(
-	{ adapter, environment, source }: ResolvedProfile,
+	{ adapter, environment, source, idleStopMinutes }: ResolvedProfile,
 	log: SetupLog,
 	checkout?: CheckoutSource,
 ): Promise<OpenedSandbox> {
@@ -36,7 +36,7 @@ export async function openSandbox(
 	const image = await step(log, "image", (stepLog) =>
 		adapter.ensureImage(environment, environmentKey(environment, adapter.name), stepLog, { rebuild }),
 	);
-	const id = await step(log, "sandbox", () => adapter.create(image), (id) => `created ${id}`);
+	const id = await step(log, "sandbox", () => adapter.create(image, idleStopMinutes), (id) => `created ${id}`);
 	const optionalClis = await step(
 		log,
 		"contract",

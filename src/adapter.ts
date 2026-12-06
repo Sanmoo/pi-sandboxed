@@ -38,8 +38,11 @@ export interface SandboxAdapter {
 		log: (line: string) => void,
 		options?: { rebuild?: boolean },
 	): Promise<string>;
-	/** Creates and starts a Sandbox from an image; returns its id. */
-	create(image: string): Promise<string>;
+	/**
+	 * Creates and starts a Sandbox from an image; returns its id. `idleStopMinutes` (undefined: the adapter's default)
+	 * is for adapters that implement `keepAlive`; the others ignore it.
+	 */
+	create(image: string, idleStopMinutes?: number): Promise<string>;
 	stop(id: string): Promise<void>;
 	resume(id: string): Promise<void>;
 	destroy(id: string): Promise<void>;
@@ -48,7 +51,7 @@ export interface SandboxAdapter {
 	 * function that ends that. Failures go to `warn`, never thrown. Adapters whose Sandboxes never stop on their own
 	 * omit it.
 	 */
-	keepAlive?(id: string, warn: (message: string) => void): () => void;
+	keepAlive?(id: string, warn: (message: string) => void, idleStopMinutes?: number): () => void;
 	/**
 	 * Runs `command` with bash inside the Sandbox. Resolves with the exit code (`null` if killed without one);
 	 * rejects only when the command could not run (Sandbox unreachable) or was aborted.

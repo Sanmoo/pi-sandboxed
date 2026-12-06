@@ -134,6 +134,8 @@ test("an invalid profile setup does not open the session, with a clear cause and
 		["environment without Dockerfile", config({ profiles: { p: { adapter: "double", environment: "gone" } } }), {}, /environment "gone" has no Dockerfile.*\.pi-sbx\/gone\/Dockerfile/],
 		["environment outside .pi-sbx", config({ profiles: { p: { adapter: "double", environment: ".." } } }), {}, /"environment" must be the name of a directory in \.pi-sbx/],
 		["old layout", { ".pi-sbx/Dockerfile": "FROM alpine" }, {}, /old layout: move it.*\.pi-sbx\/<name>\/.*declare a profile/],
+		["idleStopMinutes not a number", config({ profiles: { p: { adapter: "double", idleStopMinutes: "10" } } }), {}, /profile "p": "idleStopMinutes" must be a positive number/],
+		["idleStopMinutes not positive", config({ profiles: { p: { adapter: "double", idleStopMinutes: 0 } } }), {}, /profile "p": "idleStopMinutes" must be a positive number/],
 		["old layout next to a config", { ...lean, ".pi-sbx/Dockerfile": "FROM alpine", ...config({ profiles: { a: two.a } }) }, {}, /old layout/],
 	];
 	for (const [what, files, env, cause] of cases) {
@@ -146,4 +148,43 @@ test("an invalid profile setup does not open the session, with a clear cause and
 		assert.deepEqual([...adapters.double.images, ...adapters.other.images], [], what);
 		assert.deepEqual([...(await adapters.double.list()), ...(await adapters.other.list())], [], what);
 	}
+});
+
+test("idleStopMinutes comes from the profile, else the user config, else the adapter's default", async () => {
+	const userConfig = tempDir("config");
+	writeFileSync(join(userConfig, "config.json"), JSON.stringify({ idleStopMinutes: 15 }));
+	const files = {
+		...config({ default: "own", profiles: { own: { adapter: "double", environment: "lean", idleStopMinutes: 20 }, plain: { adapter: "double", environment: "lean" } } }),
+		".pi-sbx/lean/Dockerfile": "FROM alpine",
+	};
+	const own = doubles();
+	await open(own, files, { PI_SBX_CONFIG_DIR: userConfig });
+	assert.deepEqual(own.double.idleStops, [["create", 20], ["keepAlive", 20]]);
+
+	const global = doubles();
+	await open(global, files, { PI_SBX_CONFIG_DIR: userConfig, PI_SBX_PROFILE: "plain" });
+	assert.deepEqual(global.double.idleStops, [["create", 15], ["keepAlive", 15]]);
+
+	const none = doubles();
+	await open(none, files, { PI_SBX_PROFILE: "plain" });
+	assert.deepEqual(none.double.idleStops, [["create", undefined], ["keepAlive", undefined]]);
+});
+
+test("an invalid idleStopMinutes in the user config does not open a session whose adapter uses it", async () => {
+	const userConfig = tempDir("config");
+	writeFileSync(join(userConfig, "config.json"), JSON.stringify({ idleStopMinutes: -1 }));
+	const adapters = doubles();
+	const opened = await open(adapters, { ...config({ profiles: { p: { adapter: "double" } } }) }, { PI_SBX_CONFIG_DIR: userConfig });
+	assert.match(opened.log.filter((n) => n.type === "error").at(-1)?.message ?? "", /session does not open: .*idleStopMinutes must be a positive number/);
+	assert.deepEqual(await adapters.double.list(), []);
+});
+
+test("an adapter without keepAlive gets no idleStopMinutes and ignores the user config's", async () => {
+	const userConfig = tempDir("config");
+	writeFileSync(join(userConfig, "config.json"), JSON.stringify({ idleStopMinutes: "ignored" }));
+	const adapters = doubles();
+	delete (adapters.double as { keepAlive?: unknown }).keepAlive;
+	const opened = await open(adapters, config({ profiles: { p: { adapter: "double", idleStopMinutes: 20 } } }), { PI_SBX_CONFIG_DIR: userConfig });
+	assert.equal(opened.status, "sbx · p · double · running");
+	assert.deepEqual(adapters.double.idleStops, [["create", undefined]]);
 });

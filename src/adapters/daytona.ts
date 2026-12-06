@@ -12,7 +12,6 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
-import { readConfig } from "../config.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
 import { ADAPTER_LABEL, EXEC_WRAPPER } from "./docker.ts";
@@ -26,7 +25,7 @@ const ARCH = "amd64";
 const BUILD_TAIL_LINES = 30;
 /** Daytona leaves a build `pending` when no host serves its architecture, so pi-sbx bounds the wait itself. */
 const BUILD_TIMEOUT_SECONDS = 15 * 60;
-/** Idle stop when the config file has no `idleStopMinutes`. */
+/** Idle stop when the profile resolution gives no `idleStopMinutes`. */
 const DEFAULT_IDLE_STOP_MINUTES = 10;
 /**
  * v2's wall-clock timeout cannot be disabled; the heartbeat re-anchors it, so it only fires once the host is gone, as
@@ -57,12 +56,8 @@ const SETTLED_STATES: SettledState[] = ["started", "stopped", "paused"];
 
 type LifecyclePolicy = { idleExpirySeconds: number; onIdleTimeout: "stop"; timeoutSeconds: number; onTimeout: "stop" };
 
-/** Idle stop after `idleStopMinutes`, with the wall clock some intervals behind it. */
-function lifecyclePolicy(): LifecyclePolicy {
-	const minutes = readConfig().idleStopMinutes ?? DEFAULT_IDLE_STOP_MINUTES;
-	if (typeof minutes !== "number" || !(minutes > 0)) {
-		throw new Error(`pi-sbx config: idleStopMinutes must be a positive number of minutes, got ${JSON.stringify(minutes)}`);
-	}
+/** Idle stop after `idleStopMinutes` (validated by the profile resolution), with the wall clock some intervals behind it. */
+function lifecyclePolicy(minutes = DEFAULT_IDLE_STOP_MINUTES): LifecyclePolicy {
 	// Daytona raises anything below a minute to a minute.
 	const idle = Math.max(60, Math.round(minutes * 60));
 	return { idleExpirySeconds: idle, onIdleTimeout: "stop", timeoutSeconds: TIMEOUT_IDLE_INTERVALS * idle, onTimeout: "stop" };
@@ -279,8 +274,8 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			throw new Error(`${message}\n${output}${platform}`);
 		},
 
-		async create(image) {
-			const policy = lifecyclePolicy();
+		async create(image, idleStopMinutes) {
+			const policy = lifecyclePolicy(idleStopMinutes);
 			const client = await daytona();
 			// An image boots only in the region it was built in.
 			const { region } = await client.images.get(image);
@@ -312,8 +307,8 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			await start(await get(id));
 		},
 
-		keepAlive(id, warn) {
-			const policy = lifecyclePolicy();
+		keepAlive(id, warn, idleStopMinutes) {
+			const policy = lifecyclePolicy(idleStopMinutes);
 			const period = (policy.idleExpirySeconds / BEATS_PER_IDLE_INTERVAL) * 1000;
 			let released = false;
 			let sandbox: DaytonaSandbox | undefined;

@@ -1,0 +1,55 @@
+// The user's consent to what a repository's `.pi-sbx/config.json` asks for (ADR-0007), asked once per repository
+// and subject and saved, yes or no, in `<config dir>/consent.json`: {"<canonical repository root>": {"<subject>": true}}.
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { configDir } from "./config.ts";
+import { repositoryRoot } from "./environment.ts";
+import type { ResolvedProfile } from "./profile.ts";
+
+type Decisions = Record<string, Record<string, boolean>>;
+
+/** Adapters a project profile may only choose with consent, and what that consent is to. */
+const ADAPTER_RISKS: Record<string, string> = {
+	"docker-dind": "runs a --privileged container on this machine",
+	daytona: "sends the checkout to a remote Sandbox on Daytona, billed to your account",
+};
+
+/** Asks before a project profile opens a privileged or remote adapter; an adapter the user typed never asks. */
+export async function requireAdapterConsent(ctx: ExtensionContext, profile: ResolvedProfile): Promise<void> {
+	const risk = ADAPTER_RISKS[profile.adapterName];
+	if (profile.name === undefined || !risk) return;
+	await requireConsent(ctx, `adapter:${profile.adapterName}`, `the ${profile.adapterName} adapter`, `Profile "${profile.name}" ${risk}.`);
+}
+
+/**
+ * Resolves when the user allows `subject` for the repository of `ctx.cwd`: from a saved decision, else by asking.
+ * A refusal (now or saved) or a missing interactive UI throws, naming how to allow it.
+ */
+export async function requireConsent(ctx: ExtensionContext, subject: string, what: string, details: string): Promise<void> {
+	const root = realpathSync(repositoryRoot(ctx.cwd));
+	const file = join(configDir(), "consent.json");
+	const decisions = readDecisions(file);
+	const howToAllow = `set "${subject}": true under "${root}" in ${file}`;
+	let allowed = decisions[root]?.[subject];
+	if (allowed === undefined) {
+		if (!ctx.hasUI) throw new Error(`${root} chooses ${what}, which needs your consent: run pi-sbx interactively to answer, or ${howToAllow}`);
+		allowed = await ctx.ui.confirm(
+			`Allow ${what} for this repository?`,
+			`${root}/.pi-sbx/config.json chooses ${what}. ${details} Your answer is saved in ${file}.`,
+		);
+		decisions[root] = { ...decisions[root], [subject]: allowed };
+		mkdirSync(configDir(), { recursive: true });
+		writeFileSync(file, `${JSON.stringify(decisions, null, 2)}\n`);
+	}
+	if (!allowed) throw new Error(`you refused ${what} for ${root}; to allow it, ${howToAllow}`);
+}
+
+function readDecisions(file: string): Decisions {
+	if (!existsSync(file)) return {};
+	try {
+		return JSON.parse(readFileSync(file, "utf8"));
+	} catch (error) {
+		throw new Error(`invalid consent file ${file}: ${(error as Error).message}`);
+	}
+}

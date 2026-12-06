@@ -18,6 +18,8 @@ export interface TempDirAdapter extends SandboxAdapter {
 	readonly images: string[];
 	/** Sandboxes currently kept alive, once per keepAlive not yet released. */
 	readonly kept: string[];
+	/** The `idleStopMinutes` each create and keepAlive received, in call order. */
+	readonly idleStops: [string, number | undefined][];
 }
 
 export function createTempDirAdapter(name = "double"): TempDirAdapter {
@@ -25,6 +27,7 @@ export function createTempDirAdapter(name = "double"): TempDirAdapter {
 	const sandboxes = new Map<string, SandboxState>();
 	const images: string[] = [];
 	const kept: string[] = [];
+	const idleStops: [string, number | undefined][] = [];
 	let next = 0;
 
 	const hostPath = (id: string, path: string) => join(root, id, path);
@@ -46,7 +49,9 @@ export function createTempDirAdapter(name = "double"): TempDirAdapter {
 		hostPath,
 		images,
 		kept,
-		keepAlive(id) {
+		idleStops,
+		keepAlive(id, _warn, idleStopMinutes) {
+			idleStops.push(["keepAlive", idleStopMinutes]);
 			kept.push(id);
 			return () => void kept.splice(kept.indexOf(id), 1);
 		},
@@ -58,7 +63,8 @@ export function createTempDirAdapter(name = "double"): TempDirAdapter {
 			}
 			return image;
 		},
-		async create() {
+		async create(_image, idleStopMinutes) {
+			idleStops.push(["create", idleStopMinutes]);
 			const id = `sbx-${++next}`;
 			mkdirSync(hostPath(id, "workspace"), { recursive: true });
 			sandboxes.set(id, "running");

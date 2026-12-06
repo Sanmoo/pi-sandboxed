@@ -20,6 +20,8 @@ export interface ProjectProfile {
 	adapter: string;
 	/** Directory name under `.pi-sbx/`; without it, the user's default environment or the built-in one. */
 	environment?: string;
+	/** Overrides the user config's `idleStopMinutes` for this profile. */
+	idleStopMinutes?: number;
 }
 
 /** The project's `.pi-sbx/config.json`. */
@@ -36,6 +38,8 @@ export interface ResolvedProfile {
 	adapter: SandboxAdapter;
 	environment: SandboxEnvironment;
 	source: EnvironmentSource;
+	/** For adapters that implement `keepAlive`; undefined means the adapter's default. */
+	idleStopMinutes?: number;
 }
 
 /** Resolves the session's profile; every invalid config or request throws an error naming the fix. */
@@ -51,7 +55,7 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	if (!project) {
 		if (request.profile !== undefined) throw new Error(`profile "${request.profile}" not found: ${join(dir, "config.json")} does not exist`);
 		const adapterName = request.adapter ?? readConfig().adapter ?? DEFAULT_ADAPTER;
-		return withEnvironment(undefined, adapterName, adapters, dir, undefined);
+		return withEnvironment(undefined, adapterName, adapters, dir, undefined, undefined);
 	}
 	const names = Object.keys(project.profiles);
 	if (project.default !== undefined && !names.includes(project.default)) {
@@ -64,8 +68,8 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	const profile = project.profiles[name];
 	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile.
-	if (request.adapter !== undefined) return withEnvironment(undefined, request.adapter, adapters, dir, profile.environment);
-	return withEnvironment(name, profile.adapter, adapters, dir, profile.environment);
+	if (request.adapter !== undefined) return withEnvironment(undefined, request.adapter, adapters, dir, profile.environment, undefined);
+	return withEnvironment(name, profile.adapter, adapters, dir, profile.environment, profile.idleStopMinutes);
 }
 
 function withEnvironment(
@@ -74,15 +78,26 @@ function withEnvironment(
 	adapters: Record<string, SandboxAdapter>,
 	dir: string,
 	environment: string | undefined,
+	profileIdleStopMinutes: number | undefined,
 ): ResolvedProfile {
 	const adapter = adapters[adapterName];
 	if (!adapter) throw new Error(`unknown Sandbox adapter "${adapterName}"; expected one of: ${Object.keys(adapters).join(", ")}`);
-	if (environment === undefined) return { name, adapterName, adapter, ...fallbackEnvironment(adapter.contract) };
+	const idleStopMinutes = adapter.keepAlive ? (profileIdleStopMinutes ?? globalIdleStopMinutes()) : undefined;
+	if (environment === undefined) return { name, adapterName, adapter, idleStopMinutes, ...fallbackEnvironment(adapter.contract) };
 	const environmentDir = join(dir, environment);
 	if (!existsSync(join(environmentDir, "Dockerfile"))) {
 		throw new Error(`Sandbox environment "${environment}" has no Dockerfile: create ${join(environmentDir, "Dockerfile")}`);
 	}
-	return { name, adapterName, adapter, environment: { dir: environmentDir }, source: "project" };
+	return { name, adapterName, adapter, environment: { dir: environmentDir }, source: "project", idleStopMinutes };
+}
+
+/** The user config's `idleStopMinutes`, read only for adapters that use it, as before profiles. */
+function globalIdleStopMinutes(): number | undefined {
+	const minutes = readConfig().idleStopMinutes;
+	if (minutes !== undefined && !isPositiveNumber(minutes)) {
+		throw new Error(`pi-sbx config: idleStopMinutes must be a positive number of minutes, got ${JSON.stringify(minutes)}`);
+	}
+	return minutes;
 }
 
 /** The project config in `file`, undefined when there is none; a malformed one throws. */
@@ -104,8 +119,12 @@ function readProjectConfig(file: string): ProjectConfig | undefined {
 		if (profile.environment !== undefined && (typeof profile.environment !== "string" || !/^(?!\.\.?$)[^/\\]+$/.test(profile.environment))) {
 			throw invalid(`profile "${name}": "environment" must be the name of a directory in .pi-sbx/`);
 		}
+		if (profile.idleStopMinutes !== undefined && !isPositiveNumber(profile.idleStopMinutes)) {
+			throw invalid(`profile "${name}": "idleStopMinutes" must be a positive number of minutes, got ${JSON.stringify(profile.idleStopMinutes)}`);
+		}
 	}
 	return config as unknown as ProjectConfig;
 }
 
+const isPositiveNumber = (value: unknown) => typeof value === "number" && value > 0 && Number.isFinite(value);
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
