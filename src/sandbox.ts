@@ -24,11 +24,21 @@ export type SandboxStatus = "starting" | "running" | "stopped (idle)" | "resumin
 /** The provider's spending figures come in five-minute windows. */
 const COST_REFRESH_MS = 5 * 60_000;
 
-/** Idle stop when the profile resolution gives no `idleStopMinutes` (the daytona adapter's default too). */
-const DEFAULT_IDLE_STOP_MINUTES = 10;
+/** Idle stop when the profile resolution gives no `idleStopMinutes`; adapters default to it too. */
+export const DEFAULT_IDLE_STOP_MINUTES = 10;
 
 /** How long before a Sandbox's end (`endsAt`) the user and the agent are warned to save their work. */
 const ENDING_WARNINGS_MINUTES = [30, 5];
+
+/** The operation found the root's Sandbox ended: it was replaced, and the operation was not run again. */
+export class SandboxReplacedError extends Error {
+	constructor(oldId: string, newId: string) {
+		super(
+			`The Sandbox ended (${oldId}): a new one was created from the checkout (${newId}), without the old one's state. ` +
+				"This operation was not run in the new Sandbox, since it may have run in part in the old one: check its effect, then issue it again.",
+		);
+	}
+}
 
 export class SandboxUnreachableError extends Error {
 	constructor(adapterName: string | undefined, cause: unknown) {
@@ -157,13 +167,12 @@ export class SandboxConnection {
 		this.warnBeforeEnd(ctx, sandbox);
 	}
 
-	/** Ends what `attach` started. */
-	private detach(sandbox: SandboxHandle) {
+	/** Ends what `attach` started, except the idle clock (shared with the children, closed by its owner). */
+	private detach() {
 		this.release?.();
 		this.release = undefined;
 		this.held?.();
 		this.held = undefined;
-		void sandbox.idle?.close();
 		for (const timer of this.endingTimers) clearTimeout(timer);
 		this.endingTimers = [];
 	}
@@ -197,7 +206,7 @@ export class SandboxConnection {
 
 	/**
 	 * After an operation on Sandbox `id` failed: when the root's Sandbox is gone (it ended), replaces it with a new one
-	 * and resolves true, for the operation to run again there. False when the Sandbox still exists (or cannot be listed).
+	 * and resolves true. False when the Sandbox still exists (or cannot be listed).
 	 */
 	private async replaceIfGone(ctx: ExtensionContext, sandbox: SandboxHandle, id: string): Promise<boolean> {
 		if (!this.owned || this.sandbox !== sandbox || !this.resolved) return false;
@@ -213,7 +222,8 @@ export class SandboxConnection {
 	/** Opens a new Sandbox from the checkout in place of the root's ended one; the session stays open and records it. */
 	private async replace(ctx: ExtensionContext, sandbox: SandboxHandle, profile: ResolvedProfile) {
 		const old: SandboxRecord = { adapter: sandbox.adapterName, profile: sandbox.profile, sandboxId: sandbox.id, optionalClis: sandbox.optionalClis };
-		this.detach(sandbox);
+		this.detach();
+		void sandbox.idle?.close();
 		this.setStatus(ctx, "starting");
 		const log = setupLog(ctx);
 		log(`pi-sbx · sandbox: ${old.sandboxId} no longer exists; creating a new one`, "warning");
@@ -414,12 +424,7 @@ export class SandboxConnection {
 	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
 	async stop(ctx: ExtensionContext): Promise<void> {
 		sessions.delete(ctx.sessionManager.getSessionId());
-		this.held?.();
-		this.held = undefined;
-		this.release?.();
-		this.release = undefined;
-		for (const timer of this.endingTimers) clearTimeout(timer);
-		this.endingTimers = [];
+		this.detach();
 		this.unwatchCost();
 		const sandbox = this.sandbox;
 		this.sandbox = undefined;
@@ -440,35 +445,35 @@ export class SandboxConnection {
 		operation: (adapter: SandboxAdapter, id: string) => Promise<T>,
 		signal?: AbortSignal,
 	): Promise<T> {
-		// A Sandbox that ended is replaced once, and the operation runs again in the new one.
-		for (let replaced = false; ; replaced = true) {
-			const sandbox = this.sandbox;
-			if (!sandbox) throw new SandboxUnreachableError(this.adapterName, this.failure);
-			const { id } = sandbox;
-			// An operation is activity while it runs (a long command is never stopped), and reaches only a running Sandbox.
-			const release = sandbox.idle?.hold();
-			try {
-				await sandbox.idle?.ready();
-				const result = await operation(sandbox.adapter, id);
-				// A Sandbox that answers again is running again; otherwise one failure would mark it unreachable for good.
-				if (this.failure) {
-					this.failure = undefined;
-					this.setStatus(ctx, "running");
-				}
-				return result;
-			} catch (error) {
-				if (signal?.aborted) throw error;
-				let cause = error;
-				try {
-					if (!replaced && (await this.replaceIfGone(ctx, sandbox, id))) continue;
-				} catch (failure) {
-					cause = failure;
-				}
-				this.fail(ctx, cause);
-				throw new SandboxUnreachableError(this.adapterName, cause);
-			} finally {
-				release?.();
+		const sandbox = this.sandbox;
+		if (!sandbox) throw new SandboxUnreachableError(this.adapterName, this.failure);
+		const { id } = sandbox;
+		// An operation is activity while it runs (a long command is never stopped), and reaches only a running Sandbox.
+		const release = sandbox.idle?.hold();
+		try {
+			await sandbox.idle?.ready();
+			const result = await operation(sandbox.adapter, id);
+			// A Sandbox that answers again is running again; otherwise one failure would mark it unreachable for good.
+			if (this.failure) {
+				this.failure = undefined;
+				this.setStatus(ctx, "running");
 			}
+			return result;
+		} catch (error) {
+			if (signal?.aborted) throw error;
+			let cause = error;
+			let replaced = false;
+			try {
+				replaced = await this.replaceIfGone(ctx, sandbox, id);
+			} catch (failure) {
+				cause = failure;
+			}
+			// A Sandbox that ended is replaced; the operation is not run again (a command cut at the end may have run in part).
+			if (replaced) throw new SandboxReplacedError(id, sandbox.id);
+			this.fail(ctx, cause);
+			throw new SandboxUnreachableError(this.adapterName, cause);
+		} finally {
+			release?.();
 		}
 	}
 

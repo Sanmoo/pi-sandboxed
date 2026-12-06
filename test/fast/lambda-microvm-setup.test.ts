@@ -264,11 +264,19 @@ test("with every permission, setup says so and prints no policy", async () => {
 	assert.doesNotMatch(r.stdout, /"Statement"/);
 });
 
-test("a setup step without permission is named, and nothing is saved", async () => {
-	const r = await runSetup("\ny\n", emptyAws(), { denied: ["iam:CreateRole"] });
-	assert.notEqual(r.status, 0);
-	assert.match(r.stderr, /iam:CreateRole/);
-	assert.equal(r.configText, undefined);
+test("a setup step without permission is named with the minimal policy as JSON, and nothing is saved", async () => {
+	for (const step of ["s3:CreateBucket", "iam:CreateRole"]) {
+		const r = await runSetup("\ny\n", emptyAws(), { denied: [step] });
+		assert.notEqual(r.status, 0);
+		assert.match(r.stderr, new RegExp(`missing permission ${step}`));
+		const statements = printedPolicy(r.stderr).Statement;
+		const resourceOf = (action: string) => statements.find((s: any) => [s.Action].flat().includes(action))?.Resource;
+		assert.equal(resourceOf("s3:CreateBucket"), `arn:aws:s3:::${BUCKET}`);
+		assert.equal(resourceOf("iam:CreateRole"), ROLE_ARN);
+		assert.equal(resourceOf("iam:PassRole"), ROLE_ARN, "with what the adapter needs to run");
+		assert.equal(resourceOf("lambda:RunMicrovm"), "*");
+		assert.equal(r.configText, undefined);
+	}
 });
 
 /** The JSON policy document printed in `stdout`. */

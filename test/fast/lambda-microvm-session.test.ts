@@ -241,6 +241,21 @@ test("the user and the agent are warned 30 and 5 minutes before the MicroVM's 8 
 	}
 });
 
+test("a file tool that finds the MicroVM ended fails telling it was replaced, not with what it made of the failure", async () => {
+	const double = lambdaMicrovmsMemoryDouble();
+	const h = await open(double, configDir());
+	try {
+		assert.equal((await h.callTool("bash", { command: "echo kept > notes.txt" })).isError, false);
+		double.vms.get("microvm-1")!.state = "TERMINATED";
+		const edit = await h.callTool("edit", { path: "notes.txt", edits: [{ oldText: "kept", newText: "changed" }] });
+		assert.equal(edit.isError, true);
+		assert.match(edit.text, /Sandbox ended.*new one was created from the checkout/is);
+		assert.equal(double.vms.get("microvm-2")?.state, "RUNNING");
+	} finally {
+		await h.dispose();
+	}
+});
+
 test("a MicroVM that ended is replaced on the next use from the checkout, telling the state was lost; the session stays open and resumes it", async () => {
 	const double = lambdaMicrovmsMemoryDouble();
 	const config = configDir();
@@ -248,10 +263,15 @@ test("a MicroVM that ended is replaced on the next use from the checkout, tellin
 	try {
 		assert.equal((await h.callTool("bash", { command: "echo old > marker" })).isError, false);
 		double.vms.get("microvm-1")!.state = "TERMINATED";
-		const result = await h.callTool("bash", { command: "cat marker 2>/dev/null || echo fresh" });
+		// The operation that found it ended is not run again in the new Sandbox: a command may have run in part.
+		const cut = await h.callTool("bash", { command: "echo once >> runs" });
+		assert.equal(cut.isError, true);
+		assert.match(cut.text, /Sandbox ended.*new one was created from the checkout.*not run.*issue it again/is);
+		assert.equal(double.vms.get("microvm-2")?.state, "RUNNING");
+		assert.match(h.ui.statuses.get("pi-sbx") ?? "", /^sbx · lambda-microvm · running( · <\$0\.01)?$/);
+		const result = await h.callTool("bash", { command: "cat marker runs 2>/dev/null || echo fresh" });
 		assert.equal(result.isError, false, result.text);
 		assert.equal(result.text, "fresh\n");
-		assert.equal(double.vms.get("microvm-2")?.state, "RUNNING");
 		assert.match(warnings(h).join("\n"), /previous Sandbox.*microvm-1.*state was lost/);
 		assert.match(h.ui.statuses.get("pi-sbx") ?? "", /^sbx · lambda-microvm · running( · <\$0\.01)?$/);
 		assert.match(await modelContext(h), /previous Sandbox.*microvm-1.*state was lost/);
