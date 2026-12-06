@@ -1,0 +1,9 @@
+{
+  "default": "lean",
+  "postCopy": "npm ci",
+  "profiles": {
+    "lean": { "adapter": "docker", "environment": "lean" },
+    "dind": { "adapter": "docker-dind", "environment": "dockerd" },
+    "daytona": { "adapter": "daytona", "environment": "dockerd" }
+  }
+}
