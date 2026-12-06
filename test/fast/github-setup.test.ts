@@ -10,7 +10,7 @@ import { initCheckout, TOKEN } from "../helpers/github.ts";
 import { tempDir } from "../helpers/temp.ts";
 
 const repoRoot = join(import.meta.dirname, "../..");
-const ALL = ["contents", "pull_requests", "actions", "workflows", "checks"];
+const ALL = ["contents", "pull_requests", "issues", "actions", "workflows", "checks"];
 
 interface FakeToken {
 	/** Repositories (`owner/repo`) the token was given. */
@@ -25,6 +25,7 @@ const probes: Record<string, [string, number]> = {
 	"POST /git/refs": ["contents", 422],
 	"PUT /contents/.github/workflows/pi-sbx-probe.yml": ["workflows", 422],
 	"POST /pulls": ["pull_requests", 422],
+	"POST /issues": ["issues", 422],
 	"POST /actions/runs/0/rerun": ["actions", 404],
 	"GET /commits/HEAD/check-runs": ["checks", 200],
 };
@@ -133,7 +134,7 @@ test("github-setup opens and prints the prefilled token page for the origin's re
 	assert.equal(`${url.origin}${url.pathname}`, "https://github.com/settings/personal-access-tokens/new");
 	assert.equal(url.searchParams.get("target_name"), "acme");
 	assert.match(url.searchParams.get("name") ?? "", /widget/);
-	for (const p of ["contents", "pull_requests", "actions", "workflows"]) assert.equal(url.searchParams.get(p), "write", p);
+	for (const p of ["contents", "pull_requests", "issues", "actions", "workflows"]) assert.equal(url.searchParams.get(p), "write", p);
 	assert.equal(url.searchParams.get("checks"), "read");
 	assert.ok(r.stdout.includes(r.opened[0]), "the URL is printed too");
 	assert.match(r.stdout, /Only select repositories.*acme\/widget/);
