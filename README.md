@@ -27,13 +27,15 @@ The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfi
 
 If setting up a new Sandbox fails (image build, Contract check, checkout copy), the failing step and its cause are shown, the session does not open and `pi-sbx` exits non-zero. A Sandbox that becomes unreachable later (stopped, crashed) leaves the session open, but its tools refuse to run until you reopen it.
 
+The skills Pi loads are copied into the Sandbox at the same path (symlinks followed) before the agent runs, so the agent can read them and run their scripts there; with a remote adapter such as `daytona` they leave your machine.
+
 ### Commits made in the Sandbox
 
 After every turn, new commits in the Sandbox are fetched into your repository as `refs/sbx/<session>/<branch>`, which git resolves as `sbx/<session>/<branch>` (`git log sbx/<session>/<branch>`, `git cherry-pick sbx/<session>/<branch>`). They are never branches, so your checkout and branches are left alone. Credentials in your `origin` URL are not copied into the Sandbox. A new Sandbox's repository gets your `user.name` and `user.email` (as git resolves them in your checkout), so the agent's commits carry your identity.
 
 ### GitHub credential
 
-A checkout whose `origin` is on GitHub needs a token: without one the session does not open and points to `pi-sbx github-setup` (ADR-0005). Other origins need none. Run `pi-sbx github-setup` in the checkout. It opens (and prints) GitHub's fine-grained token page prefilled with a name, 90-day expiry and the permissions the agent needs: contents, pull requests, actions and workflows write (push, PRs and reviews, rerunning jobs, pushing workflow files) and checks read (`gh pr checks`); metadata read is implied. GitHub cannot preselect the repository: under "Repository access" choose "Only select repositories" and pick yours. Paste the token (it is not shown); it is checked against the repository with requests that change nothing, and saved in `<config dir>/github/<owner>/<repo>` (owner-only) only when nothing is missing. Otherwise the message lists what is. `PI_SBX_GITHUB_API` overrides the API URL (tests use a local fake).
+A checkout whose `origin` is on GitHub needs a token: without one the session does not open and points to `pi-sbx github-setup` (ADR-0005). Other origins need none. The Sandbox has no SSH key, so an SSH GitHub `origin` (`git@github.com:…`) is reached there over HTTPS with the token; the stored remote URL is unchanged. Run `pi-sbx github-setup` in the checkout. It opens (and prints) GitHub's fine-grained token page prefilled with a name, 90-day expiry and the permissions the agent needs: contents, pull requests, actions and workflows write (push, PRs and reviews, rerunning jobs, pushing workflow files) and checks read (`gh pr checks`); metadata read is implied. GitHub cannot preselect the repository: under "Repository access" choose "Only select repositories" and pick yours. Paste the token (it is not shown); it is checked against the repository with requests that change nothing, and saved in `<config dir>/github/<owner>/<repo>` (owner-only) only when nothing is missing. Otherwise the message lists what is. `PI_SBX_GITHUB_API` overrides the API URL (tests use a local fake).
 
 ### Adapters
 

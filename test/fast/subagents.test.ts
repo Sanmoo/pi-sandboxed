@@ -9,17 +9,22 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../../src/lifecycle.ts";
 import { SandboxConnection } from "../../src/sandbox.ts";
 import { installDouble, installedDoublePath } from "../helpers/installed-double.ts";
+import { skillsHome, writeSkill } from "../helpers/skills.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 
 const subagentsPath = fileURLToPath(new URL("../../node_modules/@gotgenes/pi-subagents", import.meta.url));
 
-async function withSubagents(adapter: ReturnType<typeof createTempDirAdapter>, body: (h: Seam1) => Promise<void>) {
+async function withSubagents(
+	adapter: ReturnType<typeof createTempDirAdapter>,
+	body: (h: Seam1) => Promise<void>,
+	env: Record<string, string> = {},
+) {
 	installDouble(adapter);
 	const h = await startSeam1({
 		extensions: [],
 		installed: [installedDoublePath, subagentsPath],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double" },
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", ...env },
 	});
 	try {
 		await body(h);
@@ -95,6 +100,24 @@ test("parallel subagents see each other's changes in /workspace", async () => {
 		assert.match(results.B![1]!.text, /from-a/);
 		assert.equal((await adapter.list()).length, 1);
 	});
+});
+
+test("a subagent reads the skills the root copied into the Sandbox, without sending them again", async () => {
+	const adapter = createTempDirAdapter();
+	const { home, skills } = skillsHome();
+	const skill = writeSkill(skills, "plain");
+	const sends: string[] = [];
+	const send = adapter.send.bind(adapter);
+	adapter.send = (id, tar, destination) => (sends.push(destination), send(id, tar, destination));
+	await withSubagents(
+		adapter,
+		async (h) => {
+			const results = await runChildren(h, { A: [`cat ${join(skill, "SKILL.md")}`] });
+			assert.match(results.A![0]!.text, /# plain/);
+			assert.deepEqual(sends, [skills], "only the root sent the skill");
+		},
+		{ HOME: home },
+	);
 });
 
 /** As if the child ran where the root's registry entry is not visible (e.g. another process). */

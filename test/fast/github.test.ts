@@ -29,12 +29,16 @@ test("owner/repo is read from GitHub origin URLs in every usual form", () => {
 	assert.equal(githubRepo(tempDir("no-git")), undefined);
 });
 
-async function withSession(token: string | undefined, body: (h: Seam1, adapter: ReturnType<typeof createTempDirAdapter>) => Promise<void>) {
+async function withSession(
+	token: string | undefined,
+	body: (h: Seam1, adapter: ReturnType<typeof createTempDirAdapter>) => Promise<void>,
+	origin?: string,
+) {
 	const adapter = createTempDirAdapter();
 	const configDir = githubConfigDir(token);
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
-		prepare: (cwd) => initCheckout(cwd),
+		prepare: (cwd) => initCheckout(cwd, origin),
 		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: configDir },
 	});
 	try {
@@ -60,6 +64,24 @@ test("with a token, each command gets GH_TOKEN and git gets it from the credenti
 		const grep = spawnSync("grep", ["-rlF", TOKEN, adapter.hostPath("sbx-1", "")], { encoding: "utf8" });
 		assert.equal(grep.status, 1, `no Sandbox file holds the token: ${grep.stdout}${grep.stderr}`);
 	});
+});
+
+test("with a token, an SSH GitHub origin is reached over HTTPS, without changing the stored remote URL", async () => {
+	await withSession(
+		TOKEN,
+		async (h) => {
+			const result = await h.callTool("bash", {
+				command: "git config remote.origin.url; git ls-remote --get-url origin; git ls-remote --get-url ssh://git@github.com/acme/widget.git",
+			});
+			assert.equal(result.isError, false, result.text);
+			assert.deepEqual(result.text.trim().split("\n"), [
+				"git@github.com:acme/widget.git",
+				"https://github.com/acme/widget.git",
+				"https://github.com/acme/widget.git",
+			]);
+		},
+		"git@github.com:acme/widget.git",
+	);
 });
 
 test("without a token for a GitHub origin the session does not open, creates no Sandbox and points to pi-sbx github-setup", async () => {

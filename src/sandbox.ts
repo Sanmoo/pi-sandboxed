@@ -171,6 +171,14 @@ export class SandboxConnection {
 		}
 	}
 
+	/**
+	 * Best-effort work: runs `operation` against the Sandbox if there is one (undefined otherwise); a failure is
+	 * thrown to the caller but does not mark the Sandbox unreachable.
+	 */
+	async attempt<T>(operation: (adapter: SandboxAdapter, id: string) => Promise<T>): Promise<T | undefined> {
+		return this.sandbox && operation(this.sandbox.adapter, this.sandbox.id);
+	}
+
 	private fail(ctx: ExtensionContext, error: unknown) {
 		this.failure = error;
 		this.setStatus(ctx, "unreachable");

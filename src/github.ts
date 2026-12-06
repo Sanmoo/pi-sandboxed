@@ -54,16 +54,23 @@ function cachedRepo(cwd: string): GithubRepo | undefined {
 /** git asks it for credentials; it answers with $GH_TOKEN, which only exists in the command's environment. */
 const CREDENTIAL_HELPER = `!f() { [ "$1" = get ] || return 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f`;
 
-/** Variables for one Sandbox command: GH_TOKEN plus the git credential helper; none without a token. */
+/**
+ * Variables for one Sandbox command: GH_TOKEN, the git credential helper, and SSH GitHub URLs rewritten to HTTPS
+ * (the Sandbox has no SSH key, the token only works over HTTPS); none without a token.
+ */
 export function githubEnv(cwd: string): Record<string, string> {
 	const repo = cachedRepo(cwd);
 	const token = repo && readToken(repo);
 	if (!token) return {};
 	return {
 		GH_TOKEN: token,
-		GIT_CONFIG_COUNT: "1",
+		GIT_CONFIG_COUNT: "3",
 		GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
 		GIT_CONFIG_VALUE_0: CREDENTIAL_HELPER,
+		GIT_CONFIG_KEY_1: "url.https://github.com/.insteadOf",
+		GIT_CONFIG_VALUE_1: "git@github.com:",
+		GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf",
+		GIT_CONFIG_VALUE_2: "ssh://git@github.com/",
 	};
 }
 
