@@ -39,7 +39,16 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			return sandbox.start(ctx);
 		});
 		// A root whose Sandbox setup failed is shutting down; in print mode (no shutdown) its prompts must not run.
-		pi.on("input", () => (sandbox.setupFailed ? { action: "handled" as const } : undefined));
+		pi.on("input", () => {
+			if (sandbox.setupFailed) return { action: "handled" as const };
+			// Resumes an idle-stopped Sandbox while the model writes its first response.
+			sandbox.touch();
+		});
+		// Idle stop's clock: a run in progress is activity until it settles, except while it waits on a dialog.
+		pi.on("agent_start", () => sandbox.setRunning(true));
+		pi.on("agent_settled", () => sandbox.setRunning(false));
+		pi.on("ui_prompt_start", () => sandbox.setWaiting(true));
+		pi.on("ui_prompt_end", () => sandbox.setWaiting(false));
 		// Tools registered later (e.g. MCP tools after connecting) are active on registration: re-apply every run.
 		pi.on("before_agent_start", (_event, ctx) => applyActiveTools(pi, ctx));
 		pi.on("before_agent_start", () => {
@@ -58,6 +67,7 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		});
 		// The user's `!cmd` runs in the Sandbox's workspace, never on the host.
 		pi.on("user_bash", (_event, ctx) => {
+			sandbox.touch();
 			const operations = bashOperations(sandbox, ctx);
 			return { operations: { exec: (command, _hostCwd, options) => operations.exec(command, WORKSPACE, options) } };
 		});

@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { CostEstimateNotPermittedError, type SandboxAdapter } from "./adapter.ts";
 import { requireAdapterConsent, requireCarryConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
+import { IdleStop } from "./idle.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
 import { type ProfileRequest, resolveProfile } from "./profile.ts";
@@ -18,10 +19,13 @@ export const STATUS_KEY = "pi-sbx";
 /** Shown as the adapter before the session's Sandbox profile is resolved. */
 export const UNRESOLVED_ADAPTER = "unresolved";
 
-export type SandboxStatus = "starting" | "running" | "unreachable";
+export type SandboxStatus = "starting" | "running" | "stopped (idle)" | "resuming" | "unreachable";
 
 /** The provider's spending figures come in five-minute windows. */
 const COST_REFRESH_MS = 5 * 60_000;
+
+/** Idle stop when the profile resolution gives no `idleStopMinutes` (the daytona adapter's default too). */
+const DEFAULT_IDLE_STOP_MINUTES = 10;
 
 export class SandboxUnreachableError extends Error {
 	constructor(adapterName: string | undefined, cause: unknown) {
@@ -40,6 +44,8 @@ interface SandboxHandle {
 	id: string;
 	/** Optional CLIs the Contract check found in the Sandbox (#13's context block reads them). */
 	optionalClis: string[];
+	/** The root's idle clock, for adapters that implement `keepAlive`; its in-process children share it. */
+	idle?: IdleStop;
 }
 
 /**
@@ -79,6 +85,11 @@ export class SandboxConnection {
 	private cost?: string;
 	/** Refreshes the root's Cost estimate; undefined once it no longer should. */
 	private costTimer?: NodeJS.Timeout;
+	/** This session has a run in progress, and that run waits on a dialog. */
+	private running = false;
+	private waiting = false;
+	/** Ends this session's hold on the idle clock. */
+	private held?: () => void;
 
 	/** `request` is what the user typed; `appendEntry` records the root's Sandbox in its session, so a resume reattaches it. */
 	constructor(request: ProfileRequest, adapters: Record<string, SandboxAdapter>, appendEntry?: ExtensionAPI["appendEntry"]) {
@@ -106,13 +117,82 @@ export class SandboxConnection {
 			this.sandbox = parentId === undefined ? await this.open(ctx) : this.parentSandbox(ctx, parentId);
 			this.adapterName = this.sandbox.adapterName;
 			this.profile = this.sandbox.profile;
-			if (this.owned) this.release = this.sandbox.adapter.keepAlive?.(this.sandbox.id, (message) => setupLog(ctx)(message, "warning"), this.sandbox.idleStopMinutes);
+			if (this.owned) this.keepAlive(ctx, this.sandbox);
+			if (this.owned && this.sandbox.adapter.keepAlive) {
+				const sandbox = this.sandbox;
+				const minutes = sandbox.idleStopMinutes ?? DEFAULT_IDLE_STOP_MINUTES;
+				sandbox.idle = new IdleStop(minutes, { stop: () => this.idleStop(ctx, sandbox, minutes), resume: () => this.idleResume(ctx, sandbox) });
+			}
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
 			if (this.owned) this.watchCost(ctx);
 		} catch (error) {
 			this.fail(ctx, error);
 			if (this.owned) this.endSession(ctx, error);
+		}
+	}
+
+	private keepAlive(ctx: ExtensionContext, sandbox: SandboxHandle) {
+		this.release = sandbox.adapter.keepAlive?.(sandbox.id, (message) => setupLog(ctx)(message, "warning"), sandbox.idleStopMinutes);
+	}
+
+	/** The idle clock ran out: the Sandbox is stopped, and the agent told in its next run. */
+	private async idleStop(ctx: ExtensionContext, sandbox: SandboxHandle, minutes: number): Promise<boolean> {
+		this.release?.();
+		this.release = undefined;
+		try {
+			await sandbox.adapter.stop(sandbox.id);
+		} catch (error) {
+			setupLog(ctx)(`pi-sbx · could not stop the idle Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : String(error)}`, "warning");
+			if (this.sandbox === sandbox) this.keepAlive(ctx, sandbox);
+			return false;
+		}
+		this.notice =
+			`The Sandbox was stopped after ${minutes} minutes without activity and is started again on use: ` +
+			"processes that were running in it (dev servers, background jobs) ended; files were kept.";
+		this.setStatus(ctx, "stopped (idle)");
+		return true;
+	}
+
+	/** Starts the idle-stopped Sandbox again; a failure leaves it unreachable. */
+	private async idleResume(ctx: ExtensionContext, sandbox: SandboxHandle): Promise<void> {
+		this.setStatus(ctx, "resuming");
+		try {
+			await sandbox.adapter.resume(sandbox.id);
+		} catch (error) {
+			this.fail(ctx, error);
+			throw error;
+		}
+		// Shut down meanwhile: nothing to keep alive.
+		if (this.sandbox !== sandbox) return;
+		this.keepAlive(ctx, sandbox);
+		this.setStatus(ctx, "running");
+	}
+
+	/** Session activity (a prompt submitted, a `!` command): restarts the idle clock and resumes an idle-stopped Sandbox. */
+	touch(): void {
+		this.sandbox?.idle?.touch();
+	}
+
+	/** A run of this session started (true) or settled (false). */
+	setRunning(running: boolean): void {
+		this.running = running;
+		this.holdIdleClock();
+	}
+
+	/** This session started (true) or stopped (false) waiting on a dialog; answering one is activity. */
+	setWaiting(waiting: boolean): void {
+		this.waiting = waiting;
+		this.holdIdleClock();
+		if (!waiting) this.touch();
+	}
+
+	/** A run in progress holds the idle clock, unless it waits on a dialog. */
+	private holdIdleClock() {
+		if (this.running && !this.waiting) this.held ??= this.sandbox?.idle?.hold();
+		else {
+			this.held?.();
+			this.held = undefined;
 		}
 	}
 
@@ -183,8 +263,10 @@ export class SandboxConnection {
 	/** Queries the Sandbox's Cost estimate now and every COST_REFRESH_MS, best-effort, until `stop` or a refusal. */
 	private watchCost(ctx: ExtensionContext) {
 		if (!this.sandbox?.adapter.costEstimate) return;
+		const { adapter, id } = this.sandbox;
+		// Straight to the adapter: the provider's figures need no running Sandbox, so an idle-stopped one stays stopped.
 		const refresh = () =>
-			this.attempt((adapter, id) => adapter.costEstimate!(id)).then(
+			adapter.costEstimate!(id).then(
 				(usd) => this.showCost(ctx, usd === undefined ? undefined : usd < 0.01 ? "<$0.01" : `~$${usd.toFixed(2)}`),
 				(error) => {
 					// Any other failure keeps the last figure.
@@ -221,6 +303,8 @@ export class SandboxConnection {
 	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
 	async stop(ctx: ExtensionContext): Promise<void> {
 		sessions.delete(ctx.sessionManager.getSessionId());
+		this.held?.();
+		this.held = undefined;
 		this.release?.();
 		this.release = undefined;
 		this.unwatchCost();
@@ -228,6 +312,8 @@ export class SandboxConnection {
 		this.sandbox = undefined;
 		this.failure = new Error("the session has shut down");
 		if (!this.owned || !sandbox) return;
+		// Already stopped for inactivity.
+		if (await sandbox.idle?.close()) return;
 		try {
 			await sandbox.adapter.stop(sandbox.id);
 		} catch (error) {
@@ -241,9 +327,13 @@ export class SandboxConnection {
 		operation: (adapter: SandboxAdapter, id: string) => Promise<T>,
 		signal?: AbortSignal,
 	): Promise<T> {
-		if (!this.sandbox) throw new SandboxUnreachableError(this.adapterName, this.failure);
+		const sandbox = this.sandbox;
+		if (!sandbox) throw new SandboxUnreachableError(this.adapterName, this.failure);
+		// An operation is activity while it runs (a long command is never stopped), and reaches only a running Sandbox.
+		const release = sandbox.idle?.hold();
 		try {
-			const result = await operation(this.sandbox.adapter, this.sandbox.id);
+			await sandbox.idle?.ready();
+			const result = await operation(sandbox.adapter, sandbox.id);
 			// A Sandbox that answers again is running again; otherwise one failure would mark it unreachable for good.
 			if (this.failure) {
 				this.failure = undefined;
@@ -254,6 +344,8 @@ export class SandboxConnection {
 			if (signal?.aborted) throw error;
 			this.fail(ctx, error);
 			throw new SandboxUnreachableError(this.adapterName, error);
+		} finally {
+			release?.();
 		}
 	}
 
@@ -262,7 +354,15 @@ export class SandboxConnection {
 	 * thrown to the caller but does not mark the Sandbox unreachable.
 	 */
 	async attempt<T>(operation: (adapter: SandboxAdapter, id: string) => Promise<T>): Promise<T | undefined> {
-		return this.sandbox && operation(this.sandbox.adapter, this.sandbox.id);
+		const sandbox = this.sandbox;
+		if (!sandbox) return undefined;
+		const release = sandbox.idle?.hold();
+		try {
+			await sandbox.idle?.ready();
+			return await operation(sandbox.adapter, sandbox.id);
+		} finally {
+			release?.();
+		}
 	}
 
 	private fail(ctx: ExtensionContext, error: unknown) {
