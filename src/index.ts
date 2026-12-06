@@ -20,7 +20,11 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		if (process.env.PI_SBX !== "1") return refuseOutsideSandboxMode(pi);
 
 		// What the user typed on pi-sbx; the root session resolves its Sandbox profile from it.
-		const request = { profile: process.env.PI_SBX_PROFILE || undefined, adapter: process.env.PI_SBX_ADAPTER || undefined };
+		const request = {
+			profile: process.env.PI_SBX_PROFILE || undefined,
+			adapter: process.env.PI_SBX_ADAPTER || undefined,
+			recreate: process.env.PI_SBX_RECREATE === "1",
+		};
 		const sandbox = new SandboxConnection(request, adapters, (type, data) => pi.appendEntry(type, data));
 		pi.registerTool(sandboxBashTool(sandbox));
 		pi.registerTool(sandboxReadTool(sandbox));

@@ -8,10 +8,12 @@ import { type EnvironmentSource, fallbackEnvironment, repositoryRoot } from "./e
 
 export const DEFAULT_ADAPTER = "docker";
 
-/** What the user typed on `pi-sbx`: `-P`/`--profile` and `--adapter` (never both). */
+/** What the user typed on `pi-sbx`: `-P`/`--profile` and `--adapter` (never both), and `--recreate`. */
 export interface ProfileRequest {
 	profile?: string;
 	adapter?: string;
+	/** Replace a resumed session's Sandbox with a new one of the resolved profile. */
+	recreate?: boolean;
 }
 
 export interface ProjectProfile {
