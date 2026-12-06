@@ -65,7 +65,8 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 		mkdirSync(staging);
 		const head = await gitOrUndefined(root, "rev-parse", "--verify", "-q", "HEAD");
 		const branch = await gitOrUndefined(root, "symbolic-ref", "-q", "--short", "HEAD");
-		const origin = await gitOrUndefined(root, "remote", "get-url", "origin");
+		// The stored URL: `remote get-url` applies the host's insteadOf rules, which are not the Sandbox's.
+		const origin = await gitOrUndefined(root, "config", "--get", "remote.origin.url");
 		// The Sandbox has no git identity of its own; the agent's commits are the user's.
 		const identity = { "user.name": await gitOrUndefined(root, "config", "user.name"), "user.email": await gitOrUndefined(root, "config", "user.email") };
 

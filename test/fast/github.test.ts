@@ -33,12 +33,16 @@ async function withSession(
 	token: string | undefined,
 	body: (h: Seam1, adapter: ReturnType<typeof createTempDirAdapter>) => Promise<void>,
 	origin?: string,
+	prepare?: (cwd: string) => void,
 ) {
 	const adapter = createTempDirAdapter();
 	const configDir = githubConfigDir(token);
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
-		prepare: (cwd) => initCheckout(cwd, origin),
+		prepare: (cwd) => {
+			initCheckout(cwd, origin);
+			prepare?.(cwd);
+		},
 		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: configDir },
 	});
 	try {
@@ -81,6 +85,18 @@ test("with a token, an SSH GitHub origin is reached over HTTPS, without changing
 			]);
 		},
 		"git@github.com:acme/widget.git",
+	);
+});
+
+test("the Sandbox gets origin's stored URL, not the host's insteadOf rewrite of it", async () => {
+	await withSession(
+		TOKEN,
+		async (h) => {
+			const result = await h.callTool("bash", { command: "git config remote.origin.url" });
+			assert.equal(result.text.trim(), "https://github.com/acme/widget.git");
+		},
+		"https://github.com/acme/widget.git",
+		(cwd) => spawnSync("git", ["-C", cwd, "config", "url.git@github.com:.insteadOf", "https://github.com/"]),
 	);
 });
 
