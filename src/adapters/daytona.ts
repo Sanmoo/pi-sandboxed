@@ -26,7 +26,7 @@ const ARCH = "amd64";
 const BUILD_TAIL_LINES = 30;
 /** Daytona leaves a build `pending` when no host serves its architecture, so pi-sbx bounds the wait itself. */
 const BUILD_TIMEOUT_SECONDS = 15 * 60;
-/** Idle stop when the config file has no `daytonaIdleStopMinutes`. */
+/** Idle stop when the config file has no `idleStopMinutes`. */
 const DEFAULT_IDLE_STOP_MINUTES = 10;
 /**
  * v2's wall-clock timeout cannot be disabled; the heartbeat re-anchors it, so it only fires once the host is gone, as
@@ -57,11 +57,11 @@ const SETTLED_STATES: SettledState[] = ["started", "stopped", "paused"];
 
 type LifecyclePolicy = { idleExpirySeconds: number; onIdleTimeout: "stop"; timeoutSeconds: number; onTimeout: "stop" };
 
-/** Idle stop after `daytonaIdleStopMinutes`, with the wall clock some intervals behind it. */
+/** Idle stop after `idleStopMinutes`, with the wall clock some intervals behind it. */
 function lifecyclePolicy(): LifecyclePolicy {
-	const minutes = readConfig().daytonaIdleStopMinutes ?? DEFAULT_IDLE_STOP_MINUTES;
+	const minutes = readConfig().idleStopMinutes ?? DEFAULT_IDLE_STOP_MINUTES;
 	if (typeof minutes !== "number" || !(minutes > 0)) {
-		throw new Error(`pi-sbx config: daytonaIdleStopMinutes must be a positive number of minutes, got ${JSON.stringify(minutes)}`);
+		throw new Error(`pi-sbx config: idleStopMinutes must be a positive number of minutes, got ${JSON.stringify(minutes)}`);
 	}
 	// Daytona raises anything below a minute to a minute.
 	const idle = Math.max(60, Math.round(minutes * 60));
