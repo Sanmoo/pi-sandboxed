@@ -20,7 +20,13 @@ export function classify(adapter: string, info: SandboxInfo, entry: RegistryEntr
 	if (info.state === "running") return { class: "in use", holder: "running" };
 	if (!entry) return { class: "unknown owner" };
 	const reattached = entry.sessions.some((s) => {
-		const record = s.file ? sandboxRecordInFile(s.file, s.id) : undefined;
+		let record;
+		try {
+			record = s.file ? sandboxRecordInFile(s.file, s.id) : undefined;
+		} catch {
+			// A session file that cannot be read might still reattach it: keep the Sandbox.
+			return true;
+		}
 		return record?.adapter === adapter && record.sandboxId === info.id;
 	});
 	return { class: reattached ? "Resumable" : "Orphaned" };
@@ -87,8 +93,11 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 		}
 		await Promise.all(
 			candidates.map(async (c) => {
-				// A failing lookup only leaves the figure out.
-				c.cost = await adapters[c.adapter].costEstimate?.(c.id).catch(() => undefined);
+				try {
+					c.cost = await adapters[c.adapter].costEstimate?.(c.id);
+				} catch {
+					// A failing lookup only leaves the figure out.
+				}
 			}),
 		);
 		showList(candidates, log);
@@ -107,10 +116,12 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 		for (const c of candidates) failures += await destroy(adapters[c.adapter], c, log);
 		return failures ? 1 : 0;
 	} finally {
-		// Entries of Sandboxes their adapter no longer lists; one written since the listing may be a new Sandbox.
-		for (const e of entries) {
-			const infos = listed.get(e.adapter);
-			if (infos && !infos.some((s) => s.id === e.sandboxId) && e.lastUse < listedAt) deleteEntry(e.adapter, e.sandboxId);
+		// Entries of Sandboxes their adapter no longer lists, even when nothing was removed. Read again: one held or
+		// written since the listing may be a Sandbox the listing missed (a new one, an eventually consistent search).
+		for (const { adapter, sandboxId } of entries) {
+			const infos = listed.get(adapter);
+			const e = readEntry(adapter, sandboxId);
+			if (infos && e && !infos.some((s) => s.id === sandboxId) && !pidAlive(e.pid) && e.lastUse < listedAt) deleteEntry(adapter, sandboxId);
 		}
 	}
 }
@@ -130,6 +141,8 @@ async function destroy(adapter: SandboxAdapter, c: Candidate, log: (line: string
 			log(`${name}: skipped, now in use by ${now.holder}`);
 			return 0;
 		}
+		// shortcut: a session reattaching right now registers only once reattached, so it can lose the Sandbox in this
+		// window (and then creates a new one); add a lock to the registry if that happens in practice.
 		await adapter.destroy(c.id);
 		deleteEntry(c.adapter, c.id);
 		log(`${name}: removed`);

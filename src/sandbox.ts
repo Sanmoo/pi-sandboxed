@@ -110,6 +110,8 @@ export class SandboxConnection {
 	/** This session has a run in progress, and that run waits on a dialog. */
 	private running = false;
 	private waiting = false;
+	/** The repository root, as recorded in the ownership registry. */
+	private repository?: string;
 	/** Ends this session's hold on the idle clock. */
 	private held?: () => void;
 
@@ -252,20 +254,25 @@ export class SandboxConnection {
 		this.setStatus(ctx, "running");
 	}
 
-	/** Records in the ownership registry that this session attached the Sandbox and this `pi` holds it. */
-	private register(ctx: ExtensionContext, sandbox: SandboxHandle) {
-		this.updateRegistry(ctx, sandbox, (entry) => {
+	/**
+	 * Records in the ownership registry that this session attached the Sandbox and this `pi` holds it. Every write while
+	 * held does, so an entry lost meanwhile comes back whole, never as one no session owns.
+	 */
+	private register(ctx: ExtensionContext, sandbox: SandboxHandle, change?: (entry: RegistryEntry) => void) {
+		this.updateRegistry(ctx, sandbox, true, (entry) => {
 			const session = { id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() };
 			// The latest to attach last: the one `prune` names as holding it.
 			entry.sessions = [...entry.sessions.filter((s) => s.id !== session.id), session];
 			entry.pid = process.pid;
+			change?.(entry);
 		});
 	}
 
 	/** The root's registry entry, best-effort: a failure only warns (prune then sees less). */
-	private updateRegistry(ctx: ExtensionContext, sandbox: SandboxHandle, change: (entry: RegistryEntry) => void) {
+	private updateRegistry(ctx: ExtensionContext, sandbox: SandboxHandle, create: boolean, change: (entry: RegistryEntry) => void) {
 		try {
-			updateEntry(sandbox.adapterName, sandbox.id, repositoryRoot(ctx.cwd), change);
+			this.repository ??= repositoryRoot(ctx.cwd);
+			updateEntry(sandbox.adapterName, sandbox.id, this.repository, change, create);
 		} catch (error) {
 			setupLog(ctx)(`pi-sbx · could not update the Sandbox registry: ${error instanceof Error ? error.message : String(error)}`, "warning");
 		}
@@ -273,7 +280,7 @@ export class SandboxConnection {
 
 	/** After a turn of the root: whether it left uncommitted changes in the Sandbox (undefined: unknown). */
 	recordTurn(ctx: ExtensionContext, uncommitted: boolean | undefined): void {
-		if (this.owned && this.sandbox) this.updateRegistry(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
+		if (this.owned && this.sandbox) this.register(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
 	}
 
 	private keepAlive(ctx: ExtensionContext, sandbox: SandboxHandle) {
@@ -460,7 +467,8 @@ export class SandboxConnection {
 		this.sandbox = undefined;
 		this.failure = new Error("the session has shut down");
 		if (!this.owned || !sandbox) return;
-		this.updateRegistry(ctx, sandbox, (entry) => delete entry.pid);
+		// Another `pi` may hold it now (the same session resumed elsewhere): only this one's hold ends.
+		this.updateRegistry(ctx, sandbox, false, (entry) => entry.pid === process.pid && delete entry.pid);
 		// Already stopped for inactivity.
 		if (await sandbox.idle?.close()) return;
 		try {

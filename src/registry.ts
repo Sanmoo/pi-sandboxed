@@ -51,14 +51,21 @@ export function readEntries(): RegistryEntry[] {
 	});
 }
 
-/** Applies `change` to the Sandbox's entry (a new one when it has none) and writes it atomically. */
+/**
+ * Applies `change` to the Sandbox's entry and writes it atomically; without one, a new entry when `create`, else
+ * nothing. shortcut: no lock across processes, so two `pi` updating one Sandbox at once may lose a session; add one
+ * if that happens in practice.
+ */
 export function updateEntry(
 	adapter: string,
 	sandboxId: string,
 	repository: string,
 	change: (entry: RegistryEntry) => void,
+	create = true,
 ): void {
-	const entry = readEntry(adapter, sandboxId) ?? { adapter, sandboxId, repository, sessions: [], lastUse: "" };
+	const existing = readEntry(adapter, sandboxId);
+	if (!existing && !create) return;
+	const entry = existing ?? { adapter, sandboxId, repository, sessions: [], lastUse: "" };
 	change(entry);
 	entry.lastUse = new Date().toISOString();
 	mkdirSync(dir(), { recursive: true });

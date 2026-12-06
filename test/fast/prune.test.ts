@@ -10,7 +10,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { createExtension } from "../../src/index.ts";
 import { RECORD_TYPE } from "../../src/lifecycle.ts";
 import { classify, prune, type PruneOptions } from "../../src/prune.ts";
-import { readEntry, type RegistryEntry, updateEntry } from "../../src/registry.ts";
+import { deleteEntry, readEntry, type RegistryEntry, updateEntry } from "../../src/registry.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter, type TempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 import { tempDir } from "../helpers/temp.ts";
@@ -70,6 +70,9 @@ test("classification: in use, Orphaned, Resumable and unknown owner", () => {
 	rmSync(deleted.file);
 	assert.equal(classify("double", stopped, entry({ sessions: [deleted, s1] })).class, "Resumable", "two sessions, one deleted");
 	assert.equal(classify("double", stopped, entry({ sessions: [deleted, { id: "s2" }] })).class, "Orphaned");
+	const corrupt = { id: "s6", file: sessionFile("s6", "sbx-9") };
+	writeFileSync(corrupt.file, "{ not json");
+	assert.equal(classify("double", stopped, entry({ sessions: [corrupt] })).class, "Resumable", "an unreadable session file keeps it");
 });
 
 /** sbx-1 Orphaned, sbx-2 Resumable (uncommitted), sbx-3 unknown owner, sbx-4 in use (stopped, live PID), sbx-5 running. */
@@ -186,6 +189,28 @@ test("registry entries of Sandboxes their adapter no longer lists are deleted, u
 	assert.ok(readEntry("broken", "sbx-8"), "kept: its adapter could not list");
 });
 
+test("the registry cleanup keeps an unlisted entry held by a live pi or written since the listing", async () => {
+	const adapter = await adapterWith(1, ["sbx-1"]);
+	register("sbx-7", { pid: process.pid });
+	register("sbx-8");
+	await sleep(2);
+	await run({ double: adapter }, { all: true, confirm: async () => (register("sbx-8"), false) });
+	assert.ok(readEntry("double", "sbx-7"), "held");
+	assert.ok(readEntry("double", "sbx-8"), "written while confirming");
+});
+
+test("quitting releases only its own hold, and a lost entry comes back whole on the next write", async () => {
+	const adapter = createTempDirAdapter();
+	const h = await startSeam1({ extensions: [createExtension({ double: adapter })], env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: config } });
+	register("sbx-1", { pid: process.ppid }); // another pi took it meanwhile
+	await h.dispose();
+	assert.equal(readEntry("double", "sbx-1")?.pid, process.ppid);
+	const again = await startSeam1({ extensions: [createExtension({ double: adapter })], env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: config } });
+	deleteEntry("double", "sbx-2");
+	await again.dispose();
+	assert.equal(readEntry("double", "sbx-2"), undefined, "quitting does not create an ownerless entry");
+});
+
 test("a session registers its Sandbox; once it quits the Sandbox is Resumable, and Orphaned after --recreate", async () => {
 	const adapter = createTempDirAdapter();
 	const env = { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: config };
@@ -201,14 +226,12 @@ test("a session registers its Sandbox; once it quits the Sandbox is Resumable, a
 		file = h.sessionFile!;
 		await h.dispose();
 	}
-	process.env.PI_SBX_CONFIG_DIR = config;
 	assert.equal(readEntry("double", "sbx-1")?.pid, undefined, "released on quit");
 	assert.equal((await run({ double: adapter }, { yes: true })).out, "Nothing to remove.", "Resumable");
 	{
 		const h = await startSeam1({ extensions: [createExtension({ double: adapter })], env: { ...env, PI_SBX_RECREATE: "1" }, sessionFile: file });
 		await h.dispose();
 	}
-	process.env.PI_SBX_CONFIG_DIR = config;
 	assert.ok(existsSync(file));
 	const r = await run({ double: adapter }, { yes: true });
 	assert.match(r.out, /double sbx-1 · Orphaned/);
