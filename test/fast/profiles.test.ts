@@ -57,7 +57,7 @@ test("pi-sbx opens the default profile, with its adapter and environment, and sh
 		".pi-sbx/tools/Dockerfile": "FROM debian",
 		".pi-sbx/tools/setup.sh": "echo tools",
 	});
-	assert.equal(opened.status, "sbx · tools · other · running");
+	assert.equal(opened.status, "sbx · tools (other) · running");
 	assert.deepEqual(adapters.other.images, [imageOf(opened.cwd, "tools", "other")]);
 	assert.deepEqual(adapters.double.images, []);
 	assert.ok(opened.log.some((n) => n.message.includes(join(opened.cwd, ".pi-sbx/tools"))), JSON.stringify(opened.log));
@@ -66,8 +66,14 @@ test("pi-sbx opens the default profile, with its adapter and environment, and sh
 test("a single profile is the default without declaring one", async () => {
 	const adapters = doubles();
 	const opened = await open(adapters, { ...config({ profiles: { only: { adapter: "other", environment: "env" } } }), ".pi-sbx/env/Dockerfile": "FROM alpine" });
-	assert.equal(opened.status, "sbx · only · other · running");
+	assert.equal(opened.status, "sbx · only (other) · running");
 	assert.deepEqual(adapters.other.images, [imageOf(opened.cwd, "env", "other")]);
+});
+
+test("a profile named after its adapter shows the adapter once in the status line", async () => {
+	const adapters = doubles();
+	const files = { ...config({ profiles: { double: { adapter: "double", environment: "env" } } }), ".pi-sbx/env/Dockerfile": "FROM alpine" };
+	assert.equal((await open(adapters, files)).status, "sbx · double · running");
 });
 
 test("-P opens another profile; profiles sharing an environment share its image, and an edit rebuilds only that image", async () => {
@@ -82,7 +88,7 @@ test("-P opens another profile; profiles sharing an environment share its image,
 	};
 	const a = await open(adapters, files);
 	const b = await open(adapters, files, { PI_SBX_PROFILE: "b" });
-	assert.equal(b.status, "sbx · b · double · running");
+	assert.equal(b.status, "sbx · b (double) · running");
 	assert.equal(adapters.double.images.length, 1, "a and b share the lean image");
 	await open(adapters, files, { PI_SBX_PROFILE: "c" });
 	assert.equal(adapters.double.images.length, 2);
@@ -101,7 +107,7 @@ test("a profile without environment uses the user's default environment, else th
 	const files = config({ profiles: { remote: { adapter: "other" } } });
 	const adapters = doubles();
 	const opened = await open(adapters, files, { PI_SBX_CONFIG_DIR: userConfig });
-	assert.equal(opened.status, "sbx · remote · other · running");
+	assert.equal(opened.status, "sbx · remote (other) · running");
 	assert.deepEqual(adapters.other.images, [`other:${environmentKey({ dir: join(userConfig, "environment") }, "other")}`]);
 
 	const dind = { double: createTempDirAdapter("double"), other: Object.assign(createTempDirAdapter("other"), { contract: ["dockerd"] }) };
@@ -186,6 +192,6 @@ test("an adapter without keepAlive gets no idleStopMinutes and ignores the user 
 	const adapters = doubles();
 	delete (adapters.double as { keepAlive?: unknown }).keepAlive;
 	const opened = await open(adapters, config({ profiles: { p: { adapter: "double", idleStopMinutes: 20 } } }), { PI_SBX_CONFIG_DIR: userConfig });
-	assert.equal(opened.status, "sbx · p · double · running");
+	assert.equal(opened.status, "sbx · p (double) · running");
 	assert.deepEqual(adapters.double.idleStops, [["create", undefined]]);
 });

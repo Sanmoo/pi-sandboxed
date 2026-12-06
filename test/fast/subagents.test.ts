@@ -186,6 +186,6 @@ test("a subagent that finds the root's Sandbox in its session file shows the roo
 	} as unknown as ExtensionContext;
 	const connection = new SandboxConnection({}, { double: adapter });
 	await connection.start(ctx);
-	assert.equal(statuses.at(-1), "sbx · tools · double · running");
+	assert.equal(statuses.at(-1), "sbx · tools (double) · running");
 	await connection.stop(ctx);
 });

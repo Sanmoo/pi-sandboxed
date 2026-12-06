@@ -61,7 +61,7 @@ test("resuming without flags reattaches the recorded profile's Sandbox, even aft
 	const resumed = await session(adapters, { files: profiles("remote"), sessionFile: file }, async (h) => {
 		assert.equal((await h.callTool("bash", { command: "cat notes" })).text, "kept\n");
 	});
-	assert.equal(resumed.status, "sbx · tools · double · running");
+	assert.equal(resumed.status, "sbx · tools (double) · running");
 	assert.match(log(resumed), /reattached sbx-1/);
 	assert.deepEqual(await adapters.other.list(), []);
 });
@@ -106,16 +106,16 @@ test("--recreate opens a new Sandbox of the resolved profile, tells the agent th
 	const recreated = await session(adapters, { files: profiles(), env: { PI_SBX_PROFILE: "remote", PI_SBX_RECREATE: "1" }, sessionFile: file }, async (h) => {
 		assert.match(await modelContext(h), /previous Sandbox.*sbx-1.*state.*lost/i);
 	});
-	assert.equal(recreated.status, "sbx · remote · other · running");
+	assert.equal(recreated.status, "sbx · remote (other) · running");
 	assert.deepEqual(await adapters.double.list(), [{ id: "sbx-1", state: "stopped" }], "the old Sandbox is left for prune");
 	assert.deepEqual(await adapters.other.list(), [{ id: "sbx-1", state: "stopped" }]);
 
 	const resumed = await session(adapters, { files: profiles(), sessionFile: file });
-	assert.equal(resumed.status, "sbx · remote · other · running", "the new profile is recorded");
+	assert.equal(resumed.status, "sbx · remote (other) · running", "the new profile is recorded");
 	assert.match(log(resumed), /reattached sbx-1/);
 
 	const same = await session(adapters, { files: profiles(), env: { PI_SBX_RECREATE: "1" }, sessionFile: file });
-	assert.equal(same.status, "sbx · lean · double · running", "without -P, --recreate opens the default profile");
+	assert.equal(same.status, "sbx · lean (double) · running", "without -P, --recreate opens the default profile");
 	assert.match(log(same), /created sbx-2/);
 });
 
@@ -136,7 +136,7 @@ test("a recorded Sandbox that is gone is replaced without --recreate, with the r
 	const replaced = await session(adapters, { files: profiles(), sessionFile: file }, async (h) => {
 		assert.match(await modelContext(h), /previous Sandbox.*could not be reattached.*state.*lost/i);
 	});
-	assert.equal(replaced.status, "sbx · tools · double · running");
+	assert.equal(replaced.status, "sbx · tools (double) · running");
 	assert.match(log(replaced), /sbx-1 no longer exists[\s\S]*created sbx-2/);
 });
 
