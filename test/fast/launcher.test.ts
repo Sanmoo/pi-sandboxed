@@ -17,7 +17,7 @@ interface Run {
 }
 
 /** Runs `pi-sbx` with `args` in a fresh home; `config` is written to the pi-sbx config file when given. */
-function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; bin?: string; docker?: string; setupFailure?: string } = {}): Run & { home: string } {
+function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; bin?: string; docker?: string; setupFailure?: string; env?: Record<string, string> } = {}): Run & { home: string } {
 	const home = tempDir("launcher");
 	const binDir = join(home, "bin");
 	mkdirSync(binDir);
@@ -44,6 +44,7 @@ function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; 
 			HOME: home,
 			PI_CODING_AGENT_DIR: join(home, "agent"),
 			PI_SBX_CONFIG_DIR: configDir,
+			...options.env,
 		},
 	});
 	let pi: Run["pi"];
@@ -147,7 +148,17 @@ test("pi-sbx prune skips an adapter that is not available", () => {
 	const r = runPiSbx(["prune"], { docker: `process.stderr.write("Cannot connect to the Docker daemon"); process.exit(1);` });
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /docker: skipped \(.*Cannot connect to the Docker daemon/);
-	assert.match(r.stdout, /daytona: skipped \(DAYTONA_API_KEY is not set/, "daytona is pruned too, and skipped without a key");
+	assert.doesNotMatch(r.stdout, /daytona/, "without a key daytona is left out silently");
+});
+
+test("pi-sbx prune reports daytona's error when a key is set", () => {
+	const r = runPiSbx(["prune"], {
+		docker: "",
+		// Nothing listens on port 9: the API cannot be reached.
+		env: { DAYTONA_API_KEY: "dtn_test", DAYTONA_API_URL: "http://127.0.0.1:9/api" },
+	});
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(r.stdout, /daytona: skipped \(/);
 });
 
 test("--rebuild reaches the extension as PI_SBX_REBUILD=1 and is not passed to pi", () => {

@@ -6,11 +6,12 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Image } from "@daytonaio/sdk";
 import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
-import { ADAPTER_LABEL, DOCKERD_LOG, DOCKERD_READY } from "./docker.ts";
+import { ADAPTER_LABEL, DOCKERD_LOG, DOCKERD_READY, EXEC_WRAPPER } from "./docker.ts";
 
 /** Snapshots are named `pi-sbx-<Environment key>`. */
 export const SNAPSHOT_PREFIX = "pi-sbx-";
@@ -23,9 +24,20 @@ rm -f /var/run/docker.sock /var/run/docker.pid
 nohup $(command -v setsid) dockerd >${DOCKERD_LOG} 2>&1 </dev/null &
 fi
 ${DOCKERD_READY}`;
-/** Runs the command in its own process group (bash job control) and records its pid, so an abort can kill the group. */
-const EXEC_WRAPPER = 'set -m; bash -c "$2" 2>&1 & echo $! > "$1"; wait $!; code=$?; rm -f "$1"; exit $code';
-/** Daytona states in which a Sandbox is not running and can be resumed or pruned; `destroyed*` ones are gone. */
+/**
+ * Runs docker.ts's wrapper ($3) as a bash background job, so it leads its own process group (`set -m`) and the pid it
+ * records first thing lets an abort kill the whole group.
+ */
+const EXEC_JOB = 'set -m; sh -c "$3" sh "$1" "$2" 2>&1 & wait $!';
+/** Waits briefly for the pid file, in case the abort came before the wrapper wrote it, then kills the group. */
+const EXEC_KILL = 'i=0; while [ ! -s "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; kill -TERM -"$(cat "$1")"; rm -f "$1"';
+/** Snapshot states of a build or pull still under way: waited for, not deleted. */
+const SNAPSHOT_PENDING_STATES = ["pending", "building", "pulling", "snapshotting", "removing"];
+const SNAPSHOT_POLL_MS = 1000;
+/**
+ * Daytona states in which a Sandbox is not running and can be resumed or pruned; `destroyed*` ones are gone. Any other
+ * state, unknown ones included, counts as running, so prune leaves it alone.
+ */
 const STOPPED_STATES = ["stopped", "archived", "error", "build_failed"];
 const GONE_STATES = ["destroyed", "destroying"];
 
@@ -76,10 +88,17 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 	const daytona = async () => {
 		const apiKey = process.env.DAYTONA_API_KEY;
 		if (!apiKey) throw new Error(NO_KEY);
-		return (client ??= loadSdk().then(({ Daytona }) => new Daytona({ apiKey })));
+		// A failed start is forgotten, so the next call tries again.
+		return (client ??= loadSdk()
+			.then(({ Daytona }) => new Daytona({ apiKey }))
+			.catch((error) => {
+				client = undefined;
+				throw error;
+			}));
 	};
+	const get = async (id: string) => (await daytona()).get(id);
 	const running = async (id: string) => {
-		const sandbox = await (await daytona()).get(id);
+		const sandbox = await get(id);
 		if (sandbox.state !== "started") throw new Error(`Daytona Sandbox ${id} is ${sandbox.state}`);
 		return sandbox;
 	};
@@ -91,9 +110,22 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 		async ensureImage(environment, key, log, { rebuild = false } = {}) {
 			const client = await daytona();
 			const name = `${SNAPSHOT_PREFIX}${key}`;
-			const existing = await client.snapshot.get(name).catch(() => undefined);
-			if (existing?.state === "active" && !rebuild) return name;
-			// A rebuild, or a snapshot left by a failed or interrupted build.
+			const lookup = () =>
+				client.snapshot.get(name).catch((error) => {
+					if ((error as { statusCode?: number }).statusCode === 404) return undefined;
+					throw error;
+				});
+			let existing = await lookup();
+			if (!rebuild) {
+				// Another session may be building the same snapshot.
+				if (existing?.state && SNAPSHOT_PENDING_STATES.includes(existing.state)) log(`waiting for snapshot ${name} (${existing.state})`);
+				while (existing?.state && SNAPSHOT_PENDING_STATES.includes(existing.state)) {
+					await sleep(SNAPSHOT_POLL_MS);
+					existing = await lookup();
+				}
+				if (existing?.state === "active") return name;
+			}
+			// A rebuild, or a snapshot in a failed (or otherwise unusable) state.
 			if (existing) await client.snapshot.delete(name);
 			log(`building snapshot ${name} from ${environment.dir}${rebuild ? " (rebuild)" : ""}`);
 			// strictContext: the environment directory is the whole build context, as with docker build.
@@ -134,27 +166,29 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 		},
 
 		async stop(id) {
-			await (await (await daytona()).get(id)).stop();
+			await (await get(id)).stop();
 		},
 
 		async resume(id) {
-			const sandbox = await (await daytona()).get(id);
+			const sandbox = await get(id);
 			await sandbox.start();
 			await check(sandbox, DOCKERD_START, [], "dockerd");
 		},
 
 		async destroy(id) {
-			await (await (await daytona()).get(id)).delete();
+			await (await get(id)).delete();
 		},
 
 		async exec(id, command, { cwd, env = {}, signal, onData }) {
 			signal?.throwIfAborted();
 			const sandbox = await running(id);
+			// The abort may have come during the lookup; once the command starts, the listener below covers it.
+			signal?.throwIfAborted();
 			const pidFile = `/tmp/pi-sbx-exec-${randomUUID()}.pid`;
 			// Env goes as the SDK's per-command env, never into the command text; timeout 0: no server-side limit.
 			// shortcut: output arrives once at the end (executeCommand does not stream); use session commands if streaming matters.
 			const run = sandbox.process.executeCommand(
-				`bash -c ${quote(EXEC_WRAPPER)} bash ${quote(pidFile)} ${quote(command)} 2>/dev/null`,
+				`bash -c ${quote(EXEC_JOB)} bash ${quote(pidFile)} ${quote(command)} ${quote(EXEC_WRAPPER)} 2>/dev/null`,
 				cwd,
 				env,
 				0,
@@ -162,7 +196,7 @@ export function createDaytonaAdapter({ labels = {}, sdk }: DaytonaAdapterOptions
 			let onAbort = () => {};
 			const aborted = new Promise<never>((_, reject) => {
 				onAbort = () => {
-					sandbox.process.executeCommand(`kill -TERM -"$(cat ${quote(pidFile)})"; rm -f ${quote(pidFile)}`).catch(() => {});
+					sandbox.process.executeCommand(`sh -c ${quote(EXEC_KILL)} sh ${quote(pidFile)}`).catch(() => {});
 					reject(signal?.reason);
 				};
 				signal?.addEventListener("abort", onAbort, { once: true });

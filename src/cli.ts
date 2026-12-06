@@ -13,9 +13,13 @@ export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
 
 /** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
-	// Adapters reachable from this machine; an unavailable one (no Docker, no DAYTONA_API_KEY) is skipped.
+	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key.
 	prune: async () => {
-		const adapters = { docker: createDockerAdapter(), "docker-dind": createDockerDindAdapter(), daytona: createDaytonaAdapter() };
+		const adapters = {
+			docker: createDockerAdapter(),
+			"docker-dind": createDockerDindAdapter(),
+			...(process.env.DAYTONA_API_KEY && { daytona: createDaytonaAdapter() }),
+		};
 		const failures = await prune(adapters, (line) => console.log(line));
 		return failures ? 1 : 0;
 	},

@@ -19,6 +19,7 @@ interface FakeSandbox {
 
 /** A Daytona SDK double: every call is recorded in `calls`; `snapshots`/`sandboxes` hold what it "has". */
 function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
+	const hooks: { snapshotGet?: (name: string) => void; get?: (id: string) => Promise<void> | void; construct?: () => void } = {};
 	const calls: { method: string; args: unknown[] }[] = [];
 	const record = (method: string, ...args: unknown[]) => calls.push({ method, args });
 	const snapshots = new Map<string, { state: string }>();
@@ -53,13 +54,16 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 		Daytona: class {
 			constructor(config: { apiKey: string }) {
 				record("new Daytona", config);
+				hooks.construct?.();
 			}
 			snapshot = {
 				get: async (name: string) => {
 					record("snapshot.get", name);
+					hooks.snapshotGet?.(name);
 					const s = snapshots.get(name);
-					if (!s) throw new Error(`snapshot ${name} not found`);
-					return s;
+					// As the SDK's DaytonaNotFoundError.
+					if (!s) throw Object.assign(new Error(`snapshot ${name} not found`), { statusCode: 404 });
+					return { ...s };
 				},
 				create: async (params: { name: string; entrypoint?: string[] }, options?: { onLogs?: (chunk: string) => void }) => {
 					record("snapshot.create", params);
@@ -82,6 +86,7 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 			};
 			get = async (id: string) => {
 				record("get", id);
+				await hooks.get?.(id);
 				const sb = sandboxes.get(id);
 				if (!sb) throw new Error(`sandbox ${id} not found`);
 				return handle(sb);
@@ -103,7 +108,7 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 			},
 		},
 	} as unknown as DaytonaSdk;
-	return { sdk, calls, snapshots, sandboxes, of: (method: string) => calls.filter((c) => c.method === method).map((c) => c.args) };
+	return { sdk, calls, hooks, snapshots, sandboxes, of: (method: string) => calls.filter((c) => c.method === method).map((c) => c.args) };
 }
 
 /** Runs `fn` with DAYTONA_API_KEY set to `value` (unset when undefined), restoring it afterwards. */
@@ -242,5 +247,60 @@ test("daytona: list reports stopped and running Sandboxes, skipping destroyed on
 			{ id: a, state: "running" },
 			{ id: b, state: "stopped" },
 		]);
+	});
+});
+
+test("daytona: a snapshot still building is waited for, not deleted; a failed one is deleted and rebuilt", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		double.snapshots.set("pi-sbx-k", { state: "building" });
+		let gets = 0;
+		double.hooks.snapshotGet = () => void (++gets === 2 && double.snapshots.set("pi-sbx-k", { state: "active" }));
+		assert.equal(await createDaytonaAdapter({ sdk: double.sdk }).ensureImage(env, "k", () => {}), "pi-sbx-k");
+		assert.deepEqual(double.of("snapshot.delete"), []);
+		assert.deepEqual(double.of("snapshot.create"), []);
+
+		const failed = sdkDouble();
+		failed.snapshots.set("pi-sbx-k", { state: "error" });
+		await createDaytonaAdapter({ sdk: failed.sdk }).ensureImage(env, "k", () => {});
+		assert.deepEqual(failed.of("snapshot.delete"), [["pi-sbx-k"]]);
+		assert.equal(failed.of("snapshot.create").length, 1);
+	});
+});
+
+test("daytona: an error looking up the snapshot other than not-found is reported, not taken as a missing snapshot", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		double.hooks.snapshotGet = () => {
+			throw Object.assign(new Error("Unauthorized"), { statusCode: 401 });
+		};
+		await assert.rejects(createDaytonaAdapter({ sdk: double.sdk }).ensureImage(env, "k", () => {}), /Unauthorized/);
+		assert.deepEqual(double.of("snapshot.create"), []);
+	});
+});
+
+test("daytona: a client that failed to start is created again on the next call", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		double.hooks.construct = () => {
+			double.hooks.construct = undefined;
+			throw new Error("transient");
+		};
+		const adapter = createDaytonaAdapter({ sdk: double.sdk });
+		await assert.rejects(adapter.list(), /transient/);
+		assert.deepEqual(await adapter.list(), []);
+	});
+});
+
+test("daytona: an abort while the Sandbox is being looked up runs nothing", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		const adapter = createDaytonaAdapter({ sdk: double.sdk });
+		const id = await adapter.create("s");
+		const controller = new AbortController();
+		double.hooks.get = () => controller.abort(new Error("stop"));
+		const before = double.of("executeCommand").length;
+		await assert.rejects(adapter.exec(id, "sleep 100", { cwd: "/", signal: controller.signal }), /stop/);
+		assert.equal(double.of("executeCommand").length, before);
 	});
 });

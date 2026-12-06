@@ -30,7 +30,7 @@ export const DOCKERD_READY = `command -v dockerd >/dev/null 2>&1 || exit 0
 i=0; while [ $i -lt 600 ]; do [ -S /var/run/docker.sock ] && exit 0; sleep 0.1; i=$((i + 1)); done
 echo "dockerd did not start within 60s:" >&2; tail -n 20 ${DOCKERD_LOG} >&2; exit 1`;
 /** Records its pid (a process group leader under `docker exec`) so an abort can kill the whole group. */
-const EXEC_WRAPPER = 'echo $$ > "$1"; bash -c "$2"; code=$?; rm -f "$1"; exit $code';
+export const EXEC_WRAPPER = 'echo $$ > "$1"; bash -c "$2"; code=$?; rm -f "$1"; exit $code';
 const BUILD_TAIL_LINES = 30;
 const execFileAsync = promisify(execFile);
 
