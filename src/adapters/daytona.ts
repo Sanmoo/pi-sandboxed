@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
+import { CostEstimateNotPermittedError, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
 import { configDir } from "../config.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
@@ -30,6 +30,8 @@ export function daytonaApiKey(): string | undefined {
 	const file = daytonaKeyFile();
 	return process.env.DAYTONA_API_KEY || (existsSync(file) && readFileSync(file, "utf8").trim()) || undefined;
 }
+/** Daytona's spending API (per-Sandbox lifetime estimates); it has no override, unlike DAYTONA_V2_API_URL. */
+const SPENDING_API_URL = "https://analytics.api.daytona.com/usage/spending";
 /** Custom images only work on amd64 for now (ADR-0004). */
 const ARCH = "amd64";
 const BUILD_TAIL_LINES = 30;
@@ -142,7 +144,7 @@ export interface DaytonaAdapterOptions {
 	labels?: Record<string, string>;
 	/** Defaults to `@daytona/sdk`, loaded on first use so other adapters never pay for it. */
 	sdk?: DaytonaSdk;
-	/** Reads the CPU catalog, which the SDK does not wrap; defaults to the global fetch. */
+	/** Reads the CPU catalog and the spending API, which the SDK does not wrap; defaults to the global fetch. */
 	fetch?: typeof globalThis.fetch;
 }
 
@@ -425,6 +427,19 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			const stream = createReadStream(join(dir, "receive.tar"));
 			stream.once("close", () => void rm(dir, { recursive: true, force: true }));
 			return stream;
+		},
+
+		async costEstimate(id) {
+			const url = `${SPENDING_API_URL}/sandboxes/${encodeURIComponent(id)}/lifetime`;
+			const response = await fetch(url, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(60_000) });
+			if (response.status === 403) {
+				throw new CostEstimateNotPermittedError("read:spending", "the Daytona API key needs the read:spending scope (create a key that has it)");
+			}
+			// Not known until its first usage window is exported.
+			if (response.status === 404) return undefined;
+			if (!response.ok) throw new Error(`Daytona spending API: HTTP ${response.status} ${await response.text()}`);
+			const { list_cents } = (await response.json()) as { list_cents?: { total?: number } };
+			return list_cents?.total === undefined ? undefined : list_cents.total / 100;
 		},
 
 		async list() {

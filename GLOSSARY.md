@@ -31,3 +31,7 @@ _Avoid_: image tag, cache key
 **Contract**:
 The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`, `tar`, `find`, `grep`, and `dockerd` where the adapter needs it).
 _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contract"
+
+**Cost estimate**:
+What a Sandbox has cost over its whole life (running and stopped, across every session that used it), in USD, as its provider estimates it at list price before credits. It is not the bill.
+_Avoid_: credits, billing, spend

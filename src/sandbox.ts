@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { SandboxAdapter } from "./adapter.ts";
+import { CostEstimateNotPermittedError, type SandboxAdapter } from "./adapter.ts";
 import { requireAdapterConsent, requireCarryConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
@@ -19,6 +19,9 @@ export const STATUS_KEY = "pi-sbx";
 export const UNRESOLVED_ADAPTER = "unresolved";
 
 export type SandboxStatus = "starting" | "running" | "unreachable";
+
+/** The provider's spending figures come in five-minute windows. */
+const COST_REFRESH_MS = 5 * 60_000;
 
 export class SandboxUnreachableError extends Error {
 	constructor(adapterName: string | undefined, cause: unknown) {
@@ -71,6 +74,11 @@ export class SandboxConnection {
 	private failure: unknown = new Error("the Sandbox has not been started");
 	/** Told to the agent once, before its next run. */
 	private notice?: string;
+	private status: SandboxStatus = "starting";
+	/** The status line's Cost estimate segment; undefined shows none. */
+	private cost?: string;
+	/** Refreshes the root's Cost estimate; undefined once it no longer should. */
+	private costTimer?: NodeJS.Timeout;
 
 	/** `request` is what the user typed; `appendEntry` records the root's Sandbox in its session, so a resume reattaches it. */
 	constructor(request: ProfileRequest, adapters: Record<string, SandboxAdapter>, appendEntry?: ExtensionAPI["appendEntry"]) {
@@ -101,6 +109,7 @@ export class SandboxConnection {
 			if (this.owned) this.release = this.sandbox.adapter.keepAlive?.(this.sandbox.id, (message) => setupLog(ctx)(message, "warning"), this.sandbox.idleStopMinutes);
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
+			if (this.owned) this.watchCost(ctx);
 		} catch (error) {
 			this.fail(ctx, error);
 			if (this.owned) this.endSession(ctx, error);
@@ -171,6 +180,37 @@ export class SandboxConnection {
 		return { adapterName: record.adapter, profile: record.profile, adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 	}
 
+	/** Queries the Sandbox's Cost estimate now and every COST_REFRESH_MS, best-effort, until `stop` or a refusal. */
+	private watchCost(ctx: ExtensionContext) {
+		if (!this.sandbox?.adapter.costEstimate) return;
+		const refresh = () =>
+			this.attempt((adapter, id) => adapter.costEstimate!(id)).then(
+				(usd) => this.showCost(ctx, usd === undefined ? undefined : usd < 0.01 ? "<$0.01" : `~$${usd.toFixed(2)}`),
+				(error) => {
+					// Any other failure keeps the last figure.
+					if ((error as { code?: string }).code !== CostEstimateNotPermittedError.CODE || !this.costTimer) return;
+					this.showCost(ctx, `cost: needs ${(error as CostEstimateNotPermittedError).permission}`);
+					this.unwatchCost();
+					setupLog(ctx)(`pi-sbx · Cost estimate unavailable: ${(error as Error).message}`, "warning");
+				},
+			);
+		this.costTimer = setInterval(refresh, COST_REFRESH_MS);
+		this.costTimer.unref?.();
+		void refresh();
+	}
+
+	private showCost(ctx: ExtensionContext, segment: string | undefined) {
+		// A query that settles after shutdown shows nothing.
+		if (!this.costTimer) return;
+		this.cost = segment;
+		this.setStatus(ctx, this.status);
+	}
+
+	private unwatchCost() {
+		clearInterval(this.costTimer);
+		this.costTimer = undefined;
+	}
+
 	/** The notice for the agent's next run, given once. */
 	takeNotice(): string | undefined {
 		const notice = this.notice;
@@ -183,6 +223,7 @@ export class SandboxConnection {
 		sessions.delete(ctx.sessionManager.getSessionId());
 		this.release?.();
 		this.release = undefined;
+		this.unwatchCost();
 		const sandbox = this.sandbox;
 		this.sandbox = undefined;
 		this.failure = new Error("the session has shut down");
@@ -230,9 +271,10 @@ export class SandboxConnection {
 	}
 
 	private setStatus(ctx: ExtensionContext, status: SandboxStatus) {
+		this.status = status;
 		// The adapter in parentheses, bare when it repeats the profile's name or there is none yet.
 		const { profile, adapterName } = this;
 		const who = profile && profile !== adapterName ? `${profile} (${adapterName})` : adapterName;
-		ctx.ui.setStatus(STATUS_KEY, ["sbx", who, status].filter(Boolean).join(" · "));
+		ctx.ui.setStatus(STATUS_KEY, ["sbx", who, status, this.cost].filter(Boolean).join(" · "));
 	}
 }

@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 import { ImageBuilder } from "@daytona/sdk/v2";
+import { CostEstimateNotPermittedError } from "../../src/adapter.ts";
 import { createDaytonaAdapter, type DaytonaSdk } from "../../src/adapters/daytona.ts";
 import { createExtension } from "../../src/index.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
@@ -823,5 +824,60 @@ test("daytona: a client that failed to start is created again on the next call",
 		const adapter = adapterOf(double);
 		await assert.rejects(adapter.list(), /transient/);
 		assert.deepEqual(await adapter.list(), []);
+	});
+});
+
+/** The spending API's lifetime figures for a Sandbox, as observed (trimmed). */
+const LIFETIME = {
+	sandbox_id: "sbx_1-us-east-ash-1",
+	first_event_at: "2026-12-06T16:15:00Z",
+	last_event_at: "2026-12-06T16:20:00Z",
+	last_exported_at: "2026-12-06T16:27:12.474Z",
+	windows: 2,
+	unpriced_windows: 0,
+	usage: { duration_seconds: 310.999, billable_cpu_core_seconds: 155.4995, billable_mem_gib_seconds: 952.019, disk_gib_seconds: 499.416 },
+	list_cents: { cpu: 0.8707972, mem: 0.8568171, disk: 0.0029965, total: 1.7306108 },
+};
+
+/** The daytona adapter over a `fetch` that answers every request with `status` and `body`, recording each request. */
+function spending(status: number, body: unknown) {
+	const requests: { url: string; authorization: string | null }[] = [];
+	const fetch = (async (url: string, init?: RequestInit) => {
+		requests.push({ url, authorization: new Headers(init?.headers).get("authorization") });
+		return new Response(JSON.stringify(body), { status });
+	}) as typeof globalThis.fetch;
+	return { adapter: createDaytonaAdapter({ sdk: sdkDouble().sdk, fetch }), requests };
+}
+
+test("daytona: the Cost estimate is the spending API's lifetime list price of the Sandbox, read with the key", async () => {
+	await withKey(KEY, async () => {
+		const { adapter, requests } = spending(200, LIFETIME);
+		assert.equal(await adapter.costEstimate!("sbx_1-us-east-ash-1"), 0.017306108);
+		assert.deepEqual(requests, [
+			{ url: "https://analytics.api.daytona.com/usage/spending/sandboxes/sbx_1-us-east-ash-1/lifetime", authorization: `Bearer ${KEY}` },
+		]);
+	});
+});
+
+test("daytona: a Sandbox the spending API does not know yet has no Cost estimate", async () => {
+	await withKey(KEY, async () => {
+		assert.equal(await spending(404, { message: "not found" }).adapter.costEstimate!("sbx_new"), undefined);
+		assert.equal(await spending(200, {}).adapter.costEstimate!("sbx_new"), undefined);
+	});
+});
+
+test("daytona: a key without read:spending rejects as not permitted; other failures reject plainly", async () => {
+	await withKey(KEY, async () => {
+		await assert.rejects(spending(403, { message: "forbidden" }).adapter.costEstimate!("sbx_1"), (error: Error & { code?: string; permission?: string }) => {
+			assert.equal(error.code, CostEstimateNotPermittedError.CODE);
+			assert.equal(error.permission, "read:spending");
+			assert.match(error.message, /Daytona API key needs the read:spending scope/);
+			return true;
+		});
+		await assert.rejects(spending(500, { message: "boom" }).adapter.costEstimate!("sbx_1"), (error: Error & { code?: string }) => {
+			assert.notEqual(error.code, CostEstimateNotPermittedError.CODE);
+			assert.match(error.message, /HTTP 500/);
+			return true;
+		});
 	});
 });

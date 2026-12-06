@@ -24,6 +24,17 @@ export interface ExecOptions {
 	onData?: (data: Buffer) => void;
 }
 
+/** `costEstimate`'s rejection when the credentials lack `permission` to read it; recognised by `code` across module loaders. */
+export class CostEstimateNotPermittedError extends Error {
+	static readonly CODE = "PI_SBX_COST_NOT_PERMITTED";
+	readonly code = CostEstimateNotPermittedError.CODE;
+	readonly permission: string;
+	constructor(permission: string, message: string) {
+		super(message);
+		this.permission = permission;
+	}
+}
+
 export interface SandboxAdapter {
 	readonly name: string;
 	/** Tools this adapter needs in every Sandbox on top of the base Contract (e.g. `dockerd`). */
@@ -61,6 +72,12 @@ export interface SandboxAdapter {
 	send(id: string, tar: Readable, destination: string): Promise<void>;
 	/** Returns a tar stream holding `source` (a file or directory inside the Sandbox) under its basename. */
 	receive(id: string, source: string): Promise<Readable>;
+	/**
+	 * The Sandbox's Cost estimate: what it has cost over its whole life, in USD, as the provider estimates it at list
+	 * price. Undefined while the provider has no figure yet; rejects with `CostEstimateNotPermittedError` when the
+	 * credentials may not read it. Adapters that do not charge omit it.
+	 */
+	costEstimate?(id: string): Promise<number | undefined>;
 	/** Sandboxes this adapter created. */
 	list(): Promise<SandboxInfo[]>;
 }
