@@ -1,0 +1,232 @@
+// An in-memory double of the AWS clients the lambda-microvm adapter uses, with a `fetch` standing in for the MicroVMs'
+// endpoints (Seam 1: no network, no Docker). A build succeeds at once and keeps the zip it was given; a "MicroVM" is a
+// temporary directory standing in for its `/`, and its endpoint serves the runner's API (exec, send, receive) with
+// commands run on the host by bash, so they must use paths relative to their cwd to stay inside it (as with the
+// temp-dir adapter). Every client call is recorded in `calls`.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import type { CreateMicrovmImageRequest, UpdateMicrovmImageRequest } from "@aws-sdk/client-lambda-microvms";
+import type { LambdaMicrovmClients } from "../../src/adapters/lambda-microvm.ts";
+import { tempDir } from "./temp.ts";
+
+const ACCOUNT = "123456789012";
+const BASE_IMAGE_ARN = "arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1";
+
+const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { name: "ResourceNotFoundException" });
+
+export interface MemoryImage {
+	imageArn: string;
+	name: string;
+	tags: Record<string, string>;
+	versions: { version: string; zip: Buffer; input: CreateMicrovmImageRequest | UpdateMicrovmImageRequest }[];
+}
+
+export interface MemoryVm {
+	id: string;
+	imageArn: string;
+	state: string;
+	/** Host directory standing in for the MicroVM's `/`. */
+	root: string;
+	/** Without a scheme, as the service gives it. */
+	endpoint: string;
+	/** The runner token the run hook handed it. */
+	runnerToken?: string;
+	/** Proxy auth tokens created for it. */
+	proxyTokens: Set<string>;
+}
+
+export function lambdaMicrovmsMemoryDouble() {
+	const objects = new Map<string, Buffer>();
+	const images = new Map<string, MemoryImage>();
+	const vms = new Map<string, MemoryVm>();
+	const calls: [method: string, input: unknown][] = [];
+	let next = 0;
+
+	const image = (identifier: string) => {
+		const found = [...images.values()].find((i) => i.name === identifier || i.imageArn === identifier);
+		if (!found) throw notFound(`image ${identifier}`);
+		return found;
+	};
+	const vm = (id: string) => {
+		const found = vms.get(id);
+		if (!found) throw notFound(`MicroVM ${id}`);
+		return found;
+	};
+	const zipOf = (uri: string | undefined) => {
+		const zip = objects.get(uri?.replace(/^s3:\/\/[^/]+\//, "") ?? "");
+		if (!zip) throw Object.assign(new Error(`${uri} is not in the bucket`), { name: "ValidationException" });
+		return zip;
+	};
+	const hostPath = (id: string, path: string) => join(vm(id).root, path);
+
+	const microvms: LambdaMicrovmClients["microvms"] = {
+		async listManagedMicrovmImages() {
+			return { items: [{ imageArn: "arn:aws:lambda:us-east-1:aws:microvm-image:other-1" }, { imageArn: BASE_IMAGE_ARN }] };
+		},
+		async listMicrovmImages({ nameFilter = "" }) {
+			const items = [...images.values()].filter((i) => i.name.includes(nameFilter));
+			return { items: items.map((i) => ({ imageArn: i.imageArn, name: i.name, latestActiveImageVersion: i.versions.at(-1)?.version })) };
+		},
+		async createMicrovmImage(input) {
+			const imageArn = `arn:aws:lambda:us-east-1:${ACCOUNT}:microvm-image:${input.name}`;
+			images.set(input.name!, { imageArn, name: input.name!, tags: input.tags ?? {}, versions: [{ version: "1.0", zip: zipOf(input.codeArtifact?.uri), input }] });
+			return { imageArn, imageVersion: "1.0" };
+		},
+		async updateMicrovmImage(input) {
+			const found = image(input.imageIdentifier!);
+			const version = `${found.versions.length + 1}.0`;
+			found.versions.push({ version, zip: zipOf(input.codeArtifact?.uri), input });
+			return { imageArn: found.imageArn, imageVersion: version };
+		},
+		async getMicrovmImageVersion({ imageIdentifier }) {
+			image(imageIdentifier!);
+			return { state: "SUCCESSFUL" };
+		},
+		async runMicrovm({ imageIdentifier, runHookPayload }) {
+			const { imageArn, versions } = image(imageIdentifier!);
+			if (!versions.length) throw Object.assign(new Error(`image ${imageIdentifier} has no active version`), { name: "ValidationException" });
+			const id = `microvm-${++next}`;
+			const root = tempDir("lm-microvm");
+			// The adapter's layer creates the workspace in the image.
+			mkdirSync(join(root, "workspace"));
+			const runnerToken = JSON.parse(runHookPayload ?? "{}").token;
+			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, runnerToken, proxyTokens: new Set() });
+			return { microvmId: id };
+		},
+		async getMicrovm({ microvmIdentifier }) {
+			const { id, state, endpoint } = vm(microvmIdentifier!);
+			return { microvmId: id, state, endpoint };
+		},
+		async createMicrovmAuthToken({ microvmIdentifier }) {
+			const { proxyTokens } = vm(microvmIdentifier!);
+			const token = `proxy-${proxyTokens.size + 1}`;
+			proxyTokens.add(token);
+			return { authToken: { "X-aws-proxy-auth": token } };
+		},
+		async suspendMicrovm({ microvmIdentifier }) {
+			vm(microvmIdentifier!).state = "SUSPENDED";
+			return {};
+		},
+		async resumeMicrovm({ microvmIdentifier }) {
+			vm(microvmIdentifier!).state = "RUNNING";
+			return {};
+		},
+		async terminateMicrovm({ microvmIdentifier }) {
+			vm(microvmIdentifier!).state = "TERMINATED";
+			return {};
+		},
+		async listMicrovms({ imageIdentifier }) {
+			const { imageArn } = image(imageIdentifier!);
+			return { items: [...vms.values()].filter((v) => v.imageArn === imageArn).map((v) => ({ microvmId: v.id, state: v.state })) };
+		},
+	};
+
+	const clients: LambdaMicrovmClients = {
+		s3: {
+			async putObject({ Key, Body }) {
+				calls.push(["putObject", { Key }]);
+				objects.set(Key!, Buffer.from(Body as Uint8Array));
+				return {};
+			},
+			async deleteObject({ Key }) {
+				calls.push(["deleteObject", { Key }]);
+				objects.delete(Key!);
+				return {};
+			},
+		},
+		microvms: Object.fromEntries(
+			Object.entries(microvms).map(([method, call]) => [
+				method,
+				(input: never) => {
+					calls.push([method, input]);
+					return (call as (input: never) => Promise<unknown>)(input);
+				},
+			]),
+		) as unknown as typeof microvms,
+	};
+
+	/** The runner's API at each MicroVM's endpoint; a MicroVM that is not running cannot be reached. */
+	const fetch = (async (input: string | URL, init: RequestInit = {}) => {
+		const url = new URL(String(input));
+		const found = [...vms.values()].find((v) => url.host === v.endpoint);
+		if (!found || found.state !== "RUNNING") throw new TypeError(`fetch failed: ${url.host} is ${found?.state ?? "unknown"}`);
+		const headers = new Headers(init.headers);
+		if (!found.proxyTokens.has(headers.get("X-aws-proxy-auth") ?? "") || headers.get("Authorization") !== `Bearer ${found.runnerToken}`) {
+			return new Response("unauthorized\n", { status: 401 });
+		}
+		const path = (sandboxPath: string) => join(found.root, sandboxPath);
+		const where = url.searchParams.get("path") ?? "";
+		switch (`${init.method ?? "GET"} ${url.pathname}`) {
+			case "GET /health":
+				return new Response("ok\n");
+			case "POST /exec":
+				return exec(JSON.parse(await new Response(init.body).text()), path, init.signal ?? undefined);
+			case "POST /send":
+				return send(Readable.fromWeb(init.body as WebReadableStream), path(where));
+			case "GET /receive":
+				return receive(path(where));
+			default:
+				return new Response(`no route ${url.pathname}\n`, { status: 404 });
+		}
+	}) as typeof globalThis.fetch;
+
+	return { clients, fetch, objects, images, vms, calls, hostPath };
+}
+
+/** Runs the command like the runner: bash in its own process group, answering output frames then the exit code. */
+function exec(
+	{ command, env = {}, cwd }: { command: string; env?: Record<string, string>; cwd: string },
+	path: (sandboxPath: string) => string,
+	signal?: AbortSignal,
+) {
+	const child = spawn("bash", ["-c", command], {
+		cwd: path(cwd),
+		env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+		stdio: ["ignore", "pipe", "pipe"],
+		detached: true,
+	});
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			const frame = (kind: string, payload: Buffer) => {
+				const head = Buffer.alloc(5);
+				head.write(kind);
+				head.writeUInt32BE(payload.length, 1);
+				controller.enqueue(Buffer.concat([head, payload]));
+			};
+			child.stdout.on("data", (d: Buffer) => frame("o", d));
+			child.stderr.on("data", (d: Buffer) => frame("o", d));
+			child.on("close", (code) => {
+				if (signal?.aborted) return;
+				frame("x", Buffer.from(JSON.stringify(code)));
+				controller.close();
+			});
+			signal?.addEventListener("abort", () => {
+				try {
+					process.kill(-child.pid!, "SIGKILL");
+				} catch {}
+				controller.error(signal.reason);
+			});
+		},
+	});
+	return new Response(body);
+}
+
+async function send(tar: Readable, dir: string) {
+	// Drain the body: tar stops at the end-of-archive marker, possibly before the stream ends.
+	const child = spawn("sh", ["-c", 'mkdir -p "$1" && tar -x -C "$1" -f - && cat >/dev/null', "sh", dir], { stdio: ["pipe", "ignore", "pipe"] });
+	let errors = "";
+	child.stderr.on("data", (d) => (errors += d));
+	const [[code]] = await Promise.all([once(child, "close"), pipeline(tar, child.stdin).catch(() => {})]);
+	return code === 0 ? new Response(null, { status: 204 }) : new Response(`tar -x exited with ${code}: ${errors.trim()}\n`, { status: 500 });
+}
+
+function receive(source: string) {
+	if (!existsSync(source)) return new Response(`${source}: no such file or directory\n`, { status: 404 });
+	const child = spawn("tar", ["-c", "-C", dirname(source), "-f", "-", "--", basename(source)], { stdio: ["ignore", "pipe", "ignore"] });
+	return new Response(Readable.toWeb(child.stdout) as ReadableStream);
+}

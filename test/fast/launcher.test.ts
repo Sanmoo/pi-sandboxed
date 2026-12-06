@@ -71,8 +71,8 @@ test("arguments other than pi-sbx's own reach pi unchanged", () => {
 	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "docker-dind", "the last --adapter wins");
 });
 
-test("--adapter accepts docker, docker-dind and daytona", () => {
-	for (const adapter of ["docker", "docker-dind", "daytona"]) {
+test("--adapter accepts docker, docker-dind, daytona and lambda-microvm", () => {
+	for (const adapter of ["docker", "docker-dind", "daytona", "lambda-microvm"]) {
 		const r = runPiSbx(["--adapter", adapter]);
 		assert.equal(r.status, 0, r.stderr);
 		assert.equal(r.pi?.env.PI_SBX_ADAPTER, adapter);
@@ -181,6 +181,7 @@ test("pi-sbx prune skips an adapter that is not available", () => {
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /docker: skipped \(.*Cannot connect to the Docker daemon/);
 	assert.doesNotMatch(r.stdout, /daytona/, "without a key daytona is left out silently");
+	assert.doesNotMatch(r.stdout, /lambda-microvm/, "without its config lambda-microvm is left out silently");
 });
 
 test("pi-sbx prune reports daytona's error when a key is set", () => {
@@ -191,6 +192,17 @@ test("pi-sbx prune reports daytona's error when a key is set", () => {
 	});
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /daytona: skipped \(/);
+});
+
+test("pi-sbx prune reports lambda-microvm's error when its config exists", () => {
+	const r = runPiSbx(["prune"], {
+		docker: "",
+		config: { lambdaMicrovm: { region: "us-east-1", bucket: "b", buildRoleArn: "arn:aws:iam::123456789012:role/r", architecture: "arm64" } },
+		// Nothing listens on port 9: the API cannot be reached.
+		env: { AWS_ENDPOINT_URL: "http://127.0.0.1:9", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", AWS_MAX_ATTEMPTS: "1" },
+	});
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(r.stdout, /lambda-microvm: skipped \(/);
 });
 
 test("--rebuild reaches the extension as PI_SBX_REBUILD=1 and is not passed to pi", () => {

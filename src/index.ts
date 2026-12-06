@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { createDaytonaAdapter } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
+import { createLambdaMicrovmAdapter } from "./adapters/lambda-microvm.ts";
 import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
@@ -78,4 +79,5 @@ export default createExtension({
 	docker: createDockerAdapter(),
 	"docker-dind": createDockerDindAdapter(),
 	daytona: createDaytonaAdapter(),
+	"lambda-microvm": createLambdaMicrovmAdapter(),
 });

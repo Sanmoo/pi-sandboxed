@@ -24,7 +24,7 @@ import type {
 } from "@aws-sdk/client-lambda-microvms";
 import type { DeleteObjectRequest, PutObjectCommandInput } from "@aws-sdk/client-s3";
 import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
-import { configDir, type LambdaMicrovmConfig } from "../config.ts";
+import { configDir, type LambdaMicrovmConfig, lambdaMicrovmConfig } from "../config.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { zip } from "../zip.ts";
 import { ADAPTER_LABEL } from "./docker.ts";
@@ -88,12 +88,14 @@ export interface LambdaMicrovmClients {
 }
 
 export interface LambdaMicrovmAdapterOptions {
-	/** The user's config block, read on first use (it may not exist when the adapter is registered). */
-	config: () => LambdaMicrovmConfig;
+	/** The user's config block, read on each use (it may not exist when the adapter is registered); defaults to the user config's. */
+	config?: () => LambdaMicrovmConfig;
 	/** Defaults to the AWS SDK clients, loaded on first use so other adapters never pay for them. */
 	clients?: LambdaMicrovmClients;
 	/** Prefix of image names; tests give each run its own, so `list` only sees that run's MicroVMs. */
 	imagePrefix?: string;
+	/** Reaches the runners through the MicroVMs' endpoints; defaults to the global fetch. */
+	fetch?: typeof globalThis.fetch;
 }
 
 /** Where the runner token lives: one per host, given to each MicroVM by the run hook and sent on every request. */
@@ -139,7 +141,12 @@ export function buildContext(dir: string): Buffer {
 	return zip(entries);
 }
 
-export function createLambdaMicrovmAdapter({ config, clients: injected, imagePrefix = IMAGE_PREFIX }: LambdaMicrovmAdapterOptions): SandboxAdapter {
+export function createLambdaMicrovmAdapter({
+	config = lambdaMicrovmConfig,
+	clients: injected,
+	imagePrefix = IMAGE_PREFIX,
+	fetch = globalThis.fetch,
+}: LambdaMicrovmAdapterOptions = {}): SandboxAdapter {
 	let loaded: Promise<LambdaMicrovmClients> | undefined;
 	const clients = () => {
 		if (injected) return Promise.resolve(injected);

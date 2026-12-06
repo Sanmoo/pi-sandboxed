@@ -13,6 +13,7 @@ type Decisions = Record<string, Record<string, boolean>>;
 const ADAPTER_RISKS: Record<string, string> = {
 	"docker-dind": "runs a --privileged container on this machine",
 	daytona: "sends the checkout to a remote Sandbox on Daytona, billed to your account",
+	"lambda-microvm": "sends the checkout to a remote Sandbox on AWS Lambda MicroVMs, billed to your AWS account",
 };
 
 /** Asks before a project profile opens a privileged or remote adapter; an adapter the user typed never asks. */

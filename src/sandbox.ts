@@ -240,6 +240,7 @@ export class SandboxConnection {
 		this.setStatus(ctx, "starting");
 		await requireAdapterConsent(ctx, profile);
 		const log = setupLog(ctx);
+		for (const warning of profile.warnings ?? []) log(`pi-sbx · ${warning}`, "warning");
 		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
 		const handle = { adapterName, profile: profile.name, adapter, idleStopMinutes: profile.idleStopMinutes };
 		if (kept && (await reattach(adapter, kept.sandboxId, log))) {

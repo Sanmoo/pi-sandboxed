@@ -47,6 +47,8 @@ export interface ResolvedProfile {
 	/** The project config's `carry` and `postCopy`, whatever the profile. */
 	carry?: string[];
 	postCopy?: string;
+	/** What the project config sets that is ignored, to show the user. */
+	warnings?: string[];
 }
 
 /** Resolves the session's profile; every invalid config or request throws an error naming the fix. */
@@ -76,9 +78,14 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
 	const { carry, postCopy } = project;
 	const { environment } = profile;
+	// A cloned repository must not point the adapter at someone else's AWS resources (#35).
+	const warnings =
+		"lambdaMicrovm" in project
+			? [`.pi-sbx/config.json sets "lambdaMicrovm", which is ignored: the lambda-microvm adapter reads it only from your user config (pi-sbx lambda-microvm-setup)`]
+			: undefined;
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile.
-	if (request.adapter !== undefined) return completeProfile({ adapterName: request.adapter, environment, carry, postCopy, adapters, dir });
-	return completeProfile({ name, adapterName: profile.adapter, environment, idleStopMinutes: profile.idleStopMinutes, carry, postCopy, adapters, dir });
+	if (request.adapter !== undefined) return { ...completeProfile({ adapterName: request.adapter, environment, carry, postCopy, adapters, dir }), warnings };
+	return { ...completeProfile({ name, adapterName: profile.adapter, environment, idleStopMinutes: profile.idleStopMinutes, carry, postCopy, adapters, dir }), warnings };
 }
 
 interface ProfileChoice {
