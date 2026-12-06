@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: Apache-2.0. Modified for pi-sandboxed; see NOTICE.
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
@@ -44,6 +44,8 @@ const DEFAULT_IDLE_STOP_MINUTES = 10;
 const TIMEOUT_IDLE_INTERVALS = 2;
 /** Heartbeats per idle interval: several, so one or two failed beats do not let the Sandbox stop. */
 const BEATS_PER_IDLE_INTERVAL = 5;
+/** How many times an upload is sent before a partial one fails the transfer. */
+const UPLOAD_ATTEMPTS = 3;
 /** Image states of a build or pull still under way: waited for, not deleted. */
 const IMAGE_PENDING_STATES = ["pending", "building"];
 /**
@@ -383,10 +385,19 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			const sandbox = await running(id);
 			const archive = `/tmp/pi-sbx-send-${randomUUID()}.tar`;
 			const dir = await mkdtemp(join(tmpdir(), "pi-sbx-daytona-send-"));
+			const local = join(dir, "send.tar");
 			try {
 				// Written to the end of the stream, even past tar's end-of-archive marker.
-				await pipeline(tar, createWriteStream(join(dir, "send.tar")));
-				await sandbox.fs.uploadFile(join(dir, "send.tar"), archive);
+				await pipeline(tar, createWriteStream(local));
+				// The toolbox has stored an empty archive for an upload sent while many run at once (the skills mirrored at
+				// startup): the bytes that landed are compared, and an upload that lost them is sent again.
+				const size = (await stat(local)).size;
+				for (let attempt = 1; ; attempt++) {
+					await sandbox.fs.uploadFile(local, archive);
+					const landed = await fileSize(sandbox, archive);
+					if (landed === size) break;
+					if (attempt === UPLOAD_ATTEMPTS) throw new Error(`${archive} kept ${landed ?? "no bytes"} of ${size}`);
+				}
 			} finally {
 				await rm(dir, { recursive: true, force: true });
 			}
@@ -434,6 +445,12 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			return sandboxes;
 		},
 	};
+}
+
+/** Bytes `path` holds in the Sandbox, or undefined when it is not there. */
+async function fileSize(sandbox: DaytonaSandbox, path: string): Promise<number | undefined> {
+	const { exitCode, output } = await sandbox.process.run(`stat -c %s ${quote(path)}`, { cwd: "/" });
+	return exitCode === 0 ? Number(output.trim()) : undefined;
 }
 
 /** Runs `script` with sh in the Sandbox (`args` as $1…); rejects with its output unless it exits with 0. */

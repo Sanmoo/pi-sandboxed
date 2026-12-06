@@ -57,6 +57,8 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 		heartbeat?: () => Promise<void> | void;
 		/** The state a `wait` settles a transitional Sandbox in. */
 		settlesTo?: string;
+		/** What `uploadFile` stores for the bytes it was given (an empty archive, say); the bytes themselves by default. */
+		upload?: (data: Buffer) => Buffer | undefined;
 	} = {};
 	const calls: { method: string; args: unknown[] }[] = [];
 	const record = (method: string, ...args: unknown[]) => calls.push({ method, args });
@@ -112,7 +114,10 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 			run: async (command: string, options: { cwd?: string; env?: Record<string, string>; signal?: AbortSignal } = {}) => {
 				options.signal?.throwIfAborted();
 				record("run", sb.id, command, options);
-				const result = hooks.run?.(command);
+				// `stat` answers from what the Sandbox holds, as the real one does.
+				const stat = /^stat -c %s '([^']*)'$/.exec(command);
+				const held = stat && files.get(stat[1]);
+				const result = hooks.run?.(command) ?? (stat && (held ? { exitCode: 0, output: `${held.length}\n` } : { exitCode: 1, output: "" }));
 				if (result && options.signal) {
 					// A command that takes until it is aborted.
 					await new Promise((_, reject) => options.signal!.addEventListener("abort", () => reject(new Error("REQUEST_CANCELLED"))));
@@ -122,7 +127,8 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 		},
 		fs: {
 			uploadFile: async (local: string, remote: string) => {
-				files.set(remote, readFileSync(local));
+				const data = readFileSync(local);
+				files.set(remote, hooks.upload?.(data) ?? data);
 				record("uploadFile", sb.id, remote, files.get(remote)!.toString("latin1"));
 			},
 			downloadFile: async (remote: string, local: string) => {
@@ -756,6 +762,33 @@ test("daytona: send uploads the whole tar stream and extracts it; receive return
 		const [[, archive]] = double.of("downloadFile") as [[string, string]];
 		assert.ok(double.of("run").some(([, c]) => String(c).includes("tar -c") && String(c).includes(archive)));
 		assert.equal(String(await buffer(stream)), "");
+	});
+});
+
+test("daytona: an upload the toolbox stored empty is sent again, so the transfer still lands", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		let empty = 1;
+		double.hooks.upload = (data) => (empty-- > 0 ? Buffer.alloc(0) : data);
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		await adapter.send(id, Readable.from([Buffer.from("tar bytes")]), "/workspace/in");
+		const uploads = double.of("uploadFile") as [string, string, string][];
+		assert.equal(uploads.length, 2, "the empty upload was retried");
+		assert.equal(uploads[1]![2], "tar bytes");
+		assert.match(String(double.of("run").at(-1)![1]), /tar -x/);
+	});
+});
+
+test("daytona: an upload that keeps losing the bytes fails naming them, and nothing is extracted", async () => {
+	await withKey(KEY, async () => {
+		const double = sdkDouble();
+		double.hooks.upload = () => Buffer.alloc(0);
+		const adapter = adapterOf(double);
+		const id = await adapter.create(await adapter.ensureImage(env, "k", () => {}));
+		await assert.rejects(adapter.send(id, Readable.from([Buffer.from("tar bytes")]), "/workspace/in"), /kept 0 of 9/);
+		assert.equal(double.of("uploadFile").length, 3);
+		assert.ok(!double.of("run").some(([, c]) => String(c).includes("tar -x")));
 	});
 });
 
