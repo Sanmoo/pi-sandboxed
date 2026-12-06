@@ -7,6 +7,7 @@ import { createExtension } from "../../src/index.ts";
 import { prune } from "../../src/lifecycle.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
+import { skillsHome, writeSkill } from "../helpers/skills.ts";
 
 const docker = createTestDockerAdapter();
 after(() => docker.cleanup());
@@ -122,4 +123,16 @@ test("docker: prune removes stopped containers and keeps running ones", async ()
 	} finally {
 		await docker.adapter.destroy(running);
 	}
+});
+
+test("docker: a loaded skill is readable and runnable in the container at its host path", async () => {
+	const { home, skills } = skillsHome();
+	const skill = writeSkill(skills, "plain");
+	await withSession({ HOME: home }, async (h) => {
+		const read = await h.callTool("read", { path: join(skill, "SKILL.md") });
+		assert.equal(read.isError, false, read.text);
+		assert.match(read.text, /# plain/);
+		const script = await h.callTool("bash", { command: `bash ${join(skill, "scripts", "run.sh")}` });
+		assert.equal(script.text.trim(), "ran plain");
+	});
 });
