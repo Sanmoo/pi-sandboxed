@@ -165,7 +165,7 @@ export class SandboxConnection {
 		const record = childFile && sandboxRecordInFile(`${dirname(dirname(childFile))}.jsonl`, parentId);
 		const adapter = record ? this.adapters[record.adapter] : undefined;
 		if (!record || !adapter) throw new Error(`parent session ${parentId} has no Sandbox in this process or its session file`);
-		return { adapterName: record.adapter, adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
+		return { adapterName: record.adapter, profile: record.profile, adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 	}
 
 	/** The notice for the agent's next run, given once. */

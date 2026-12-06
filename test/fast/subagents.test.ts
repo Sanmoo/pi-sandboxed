@@ -1,6 +1,6 @@
 // Subagent children (pi-subagents, in the same process) work in the root session's Sandbox (ADR-0002).
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { installDouble, installedDoublePath } from "../helpers/installed-double.
 import { skillsHome, writeSkill } from "../helpers/skills.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter } from "../helpers/temp-dir-adapter.ts";
+import { tempDir } from "../helpers/temp.ts";
 
 const subagentsPath = fileURLToPath(new URL("../../node_modules/@gotgenes/pi-subagents", import.meta.url));
 
@@ -166,4 +167,25 @@ test("a session forked from another (parentSession is a file path) is a root and
 	} as unknown as ExtensionContext;
 	await new SandboxConnection({ adapter: "double" }, { double: adapter }).start(ctx);
 	assert.equal((await adapter.list()).length, 1);
+});
+
+test("a subagent that finds the root's Sandbox in its session file shows the root's profile", async () => {
+	const adapter = createTempDirAdapter();
+	const dir = tempDir("sessions");
+	const record = { type: "custom", customType: RECORD_TYPE, data: { adapter: "double", profile: "tools", sandboxId: "sbx-1" } };
+	writeFileSync(join(dir, "root.jsonl"), `${JSON.stringify({ type: "session", id: "root-id" })}\n${JSON.stringify(record)}\n`);
+	mkdirSync(join(dir, "root/tasks"), { recursive: true });
+	const statuses: string[] = [];
+	const ctx = {
+		sessionManager: {
+			getHeader: () => ({ parentSession: "root-id" }),
+			getSessionId: () => "child-id",
+			getSessionFile: () => join(dir, "root/tasks/child.jsonl"),
+		},
+		ui: { setStatus: (_key: string, text: string) => statuses.push(text) },
+	} as unknown as ExtensionContext;
+	const connection = new SandboxConnection({}, { double: adapter });
+	await connection.start(ctx);
+	assert.equal(statuses.at(-1), "sbx · tools · double · running");
+	await connection.stop(ctx);
 });
