@@ -13,7 +13,7 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { CostEstimateNotPermittedError, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
 import { configDir } from "../config.ts";
-import { WORKSPACE } from "../sandbox.ts";
+import { DEFAULT_IDLE_STOP_MINUTES, WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
 import { ADAPTER_LABEL, EXEC_WRAPPER } from "./docker.ts";
 
@@ -37,8 +37,6 @@ const ARCH = "amd64";
 const BUILD_TAIL_LINES = 30;
 /** Daytona leaves a build `pending` when no host serves its architecture, so pi-sbx bounds the wait itself. */
 const BUILD_TIMEOUT_SECONDS = 15 * 60;
-/** Idle stop when the profile resolution gives no `idleStopMinutes`. */
-const DEFAULT_IDLE_STOP_MINUTES = 10;
 /**
  * v2's wall-clock timeout cannot be disabled; the heartbeat re-anchors it, so it only fires once the host is gone, as
  * a backstop behind idle stop. Counted in idle intervals.

@@ -5,24 +5,30 @@ import { constants, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDaytonaAdapter, daytonaApiKey } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
+import { createLambdaMicrovmAdapter } from "./adapters/lambda-microvm.ts";
+import { readConfig } from "./config.ts";
 import { githubSetup } from "./github-setup.ts";
+import { lambdaMicrovmSetup } from "./lambda-microvm-setup.ts";
 import { prune } from "./lifecycle.ts";
 
-export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
+export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microvm"];
 
-/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
+/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`, `lambda-microvm-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
-	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key.
+	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key,
+	// lambda-microvm without its config.
 	prune: async () => {
 		const adapters = {
 			docker: createDockerAdapter(),
 			"docker-dind": createDockerDindAdapter(),
 			...(daytonaApiKey() && { daytona: createDaytonaAdapter() }),
+			...(readConfig().lambdaMicrovm && { "lambda-microvm": createLambdaMicrovmAdapter() }),
 		};
 		const failures = await prune(adapters, (line) => console.log(line));
 		return failures ? 1 : 0;
 	},
 	"github-setup": githubSetup,
+	"lambda-microvm-setup": lambdaMicrovmSetup,
 };
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */

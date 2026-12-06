@@ -20,6 +20,18 @@ export interface Config {
 	 * A profile's own `idleStopMinutes` overrides it. Read by adapters that implement `keepAlive`; the others ignore it.
 	 */
 	idleStopMinutes?: number;
+	/** The AWS resources of the lambda-microvm adapter, saved by `pi-sbx lambda-microvm-setup`; user config only. */
+	lambdaMicrovm?: LambdaMicrovmConfig;
+}
+
+/** Credentials are never part of it: they come from the AWS SDK's default chain on the host. */
+export interface LambdaMicrovmConfig {
+	region: string;
+	/** Private bucket the image build zips go through (`pi-sbx-<account>-<region>`). */
+	bucket: string;
+	/** Role the service assumes to read the build zip. */
+	buildRoleArn: string;
+	architecture: "arm64" | "x86_64";
 }
 
 /** Reads `config.json` from the config dir; a missing file is an empty config. */

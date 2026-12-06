@@ -15,6 +15,7 @@
     "bin",
     "environment",
     "environment-dockerd",
+    "environment-python",
     "src",
     "LICENSES",
     "NOTICE"
@@ -41,6 +42,11 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
+    "@aws-sdk/client-iam": "3.1185.0",
+    "@aws-sdk/client-lambda-microvms": "3.1185.0",
+    "@aws-sdk/client-pricing": "3.1185.0",
+    "@aws-sdk/client-s3": "3.1185.0",
+    "@aws-sdk/client-sts": "3.1185.0",
     "@daytona/sdk": "2.8.0"
   }
 }

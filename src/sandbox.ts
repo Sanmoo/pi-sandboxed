@@ -9,7 +9,7 @@ import { githubCredentialStatus } from "./github.ts";
 import { IdleStop } from "./idle.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
-import { type ProfileRequest, resolveProfile } from "./profile.ts";
+import { type ProfileRequest, type ResolvedProfile, resolveProfile } from "./profile.ts";
 import { openSandbox, setupLog } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
@@ -24,8 +24,21 @@ export type SandboxStatus = "starting" | "running" | "stopped (idle)" | "resumin
 /** The provider's spending figures come in five-minute windows. */
 const COST_REFRESH_MS = 5 * 60_000;
 
-/** Idle stop when the profile resolution gives no `idleStopMinutes` (the daytona adapter's default too). */
-const DEFAULT_IDLE_STOP_MINUTES = 10;
+/** Idle stop when the profile resolution gives no `idleStopMinutes`; adapters default to it too. */
+export const DEFAULT_IDLE_STOP_MINUTES = 10;
+
+/** How long before a Sandbox's end (`endsAt`) the user and the agent are warned to save their work. */
+const ENDING_WARNINGS_MINUTES = [30, 5];
+
+/** The operation found the root's Sandbox ended: it was replaced, and the operation was not run again. */
+export class SandboxReplacedError extends Error {
+	constructor(oldId: string, newId: string) {
+		super(
+			`The Sandbox ended (${oldId}): a new one was created from the checkout (${newId}), without the old one's state. ` +
+				"This operation was not run in the new Sandbox, since it may have run in part in the old one: check its effect, then issue it again.",
+		);
+	}
+}
 
 export class SandboxUnreachableError extends Error {
 	constructor(adapterName: string | undefined, cause: unknown) {
@@ -70,6 +83,13 @@ export class SandboxConnection {
 	private readonly request: ProfileRequest;
 	private readonly adapters: Record<string, SandboxAdapter>;
 	private readonly appendEntry?: ExtensionAPI["appendEntry"];
+	private readonly tell?: (message: string) => void;
+	/** The root's resolved profile, to replace its Sandbox when it ends. */
+	private resolved?: ResolvedProfile;
+	/** A replacement of the root's ended Sandbox in progress, shared by the operations that found it gone. */
+	private replacing?: Promise<void>;
+	/** The warnings before the root's Sandbox ends. */
+	private endingTimers: NodeJS.Timeout[] = [];
 	private sandbox?: SandboxHandle;
 	/** Only the root session owns (and stops) its Sandbox; children only borrow it. */
 	private owned = false;
@@ -91,12 +111,21 @@ export class SandboxConnection {
 	/** Ends this session's hold on the idle clock. */
 	private held?: () => void;
 
-	/** `request` is what the user typed; `appendEntry` records the root's Sandbox in its session, so a resume reattaches it. */
-	constructor(request: ProfileRequest, adapters: Record<string, SandboxAdapter>, appendEntry?: ExtensionAPI["appendEntry"]) {
+	/**
+	 * `request` is what the user typed; `appendEntry` records the root's Sandbox in its session, so a resume reattaches
+	 * it; `tell` gives the agent a message now (mid-run, or before its next prompt).
+	 */
+	constructor(
+		request: ProfileRequest,
+		adapters: Record<string, SandboxAdapter>,
+		appendEntry?: ExtensionAPI["appendEntry"],
+		tell?: (message: string) => void,
+	) {
 		this.request = request;
 		this.adapterName = request.adapter;
 		this.adapters = adapters;
 		this.appendEntry = appendEntry;
+		this.tell = tell;
 	}
 
 	/** Whether this is the root session (not a subagent child) and its Sandbox is open. */
@@ -117,12 +146,7 @@ export class SandboxConnection {
 			this.sandbox = parentId === undefined ? await this.open(ctx) : this.parentSandbox(ctx, parentId);
 			this.adapterName = this.sandbox.adapterName;
 			this.profile = this.sandbox.profile;
-			if (this.owned) this.keepAlive(ctx, this.sandbox);
-			if (this.owned && this.sandbox.adapter.keepAlive) {
-				const sandbox = this.sandbox;
-				const minutes = sandbox.idleStopMinutes ?? DEFAULT_IDLE_STOP_MINUTES;
-				sandbox.idle = new IdleStop(minutes, { stop: () => this.idleStop(ctx, sandbox, minutes), resume: () => this.idleResume(ctx, sandbox) });
-			}
+			if (this.owned) this.attach(ctx, this.sandbox);
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
 			if (this.owned) this.watchCost(ctx);
@@ -130,6 +154,96 @@ export class SandboxConnection {
 			this.fail(ctx, error);
 			if (this.owned) this.endSession(ctx, error);
 		}
+	}
+
+	/** The root's hold on its Sandbox: keepAlive, the idle clock and the warnings before its end. */
+	private attach(ctx: ExtensionContext, sandbox: SandboxHandle) {
+		this.keepAlive(ctx, sandbox);
+		if (sandbox.adapter.keepAlive) {
+			const minutes = sandbox.idleStopMinutes ?? DEFAULT_IDLE_STOP_MINUTES;
+			sandbox.idle = new IdleStop(minutes, { stop: () => this.idleStop(ctx, sandbox, minutes), resume: () => this.idleResume(ctx, sandbox) });
+			this.holdIdleClock();
+		}
+		this.warnBeforeEnd(ctx, sandbox);
+	}
+
+	/** Ends what `attach` started, except the idle clock (shared with the children, closed by its owner). */
+	private detach() {
+		this.release?.();
+		this.release = undefined;
+		this.held?.();
+		this.held = undefined;
+		for (const timer of this.endingTimers) clearTimeout(timer);
+		this.endingTimers = [];
+	}
+
+	/** Warns the user and the agent ENDING_WARNINGS_MINUTES before the Sandbox ends on its own, if it does. */
+	private warnBeforeEnd(ctx: ExtensionContext, sandbox: SandboxHandle) {
+		const { adapter, id } = sandbox;
+		adapter.endsAt?.(id).then(
+			(endsAt) => {
+				if (!endsAt || this.sandbox !== sandbox || sandbox.id !== id) return;
+				const warn = () => {
+					const minutes = Math.max(1, Math.round((endsAt.getTime() - Date.now()) / 60_000));
+					const message =
+						`The Sandbox ends in about ${minutes} minute${minutes === 1 ? "" : "s"}: the ${adapter.name} adapter caps its life. ` +
+						"Commit and push the work you want to keep now; the next use after its end creates a new Sandbox from the checkout, without the old one's state.";
+					setupLog(ctx)(`pi-sbx · ${message}`, "warning");
+					this.tell?.(message);
+				};
+				const left = endsAt.getTime() - Date.now();
+				// Of the warnings already due (a resumed session), only the latest is given.
+				if (left > 0 && left <= ENDING_WARNINGS_MINUTES[0] * 60_000) warn();
+				for (const minutes of ENDING_WARNINGS_MINUTES.filter((m) => left > m * 60_000)) {
+					const timer = setTimeout(warn, left - minutes * 60_000);
+					timer.unref?.();
+					this.endingTimers.push(timer);
+				}
+			},
+			(error) => setupLog(ctx)(`pi-sbx · could not read when the Sandbox ends, so no warning comes before: ${error instanceof Error ? error.message : String(error)}`, "warning"),
+		);
+	}
+
+	/**
+	 * After an operation on Sandbox `id` failed: when the root's Sandbox is gone (it ended), replaces it with a new one
+	 * and resolves true. False when the Sandbox still exists (or cannot be listed).
+	 */
+	private async replaceIfGone(ctx: ExtensionContext, sandbox: SandboxHandle, id: string): Promise<boolean> {
+		if (!this.owned || this.sandbox !== sandbox || !this.resolved) return false;
+		if (sandbox.id === id && !this.replacing) {
+			const listed = await sandbox.adapter.list().catch(() => undefined);
+			if (!listed || listed.some((s) => s.id === id)) return false;
+			if (sandbox.id === id) this.replacing ??= this.replace(ctx, sandbox, this.resolved).finally(() => (this.replacing = undefined));
+		}
+		await this.replacing;
+		return sandbox.id !== id;
+	}
+
+	/** Opens a new Sandbox from the checkout in place of the root's ended one; the session stays open and records it. */
+	private async replace(ctx: ExtensionContext, sandbox: SandboxHandle, profile: ResolvedProfile) {
+		const old: SandboxRecord = { adapter: sandbox.adapterName, profile: sandbox.profile, sandboxId: sandbox.id, optionalClis: sandbox.optionalClis };
+		this.detach();
+		void sandbox.idle?.close();
+		this.setStatus(ctx, "starting");
+		const log = setupLog(ctx);
+		log(`pi-sbx · sandbox: ${old.sandboxId} no longer exists; creating a new one`, "warning");
+		await requireCarryConsent(ctx, profile.carry);
+		const { id, optionalClis } = await openSandbox(profile, log, checkoutSource(ctx.cwd, profile));
+		// Shut down meanwhile: the new Sandbox is kept stopped, like the session's.
+		if (this.sandbox !== sandbox) {
+			await sandbox.adapter.stop(id).catch(() => {});
+			throw new Error("the session has shut down");
+		}
+		// In place: in-process children share the handle.
+		Object.assign(sandbox, { id, optionalClis });
+		this.appendEntry?.(RECORD_TYPE, { adapter: old.adapter, profile: old.profile, sandboxId: id, optionalClis } satisfies SandboxRecord);
+		const notice = lostStateNotice(old, "ended");
+		log(`pi-sbx · ${notice}`, "warning");
+		this.tell?.(notice);
+		this.attach(ctx, sandbox);
+		this.unwatchCost();
+		this.watchCost(ctx);
+		this.setStatus(ctx, "running");
 	}
 
 	private keepAlive(ctx: ExtensionContext, sandbox: SandboxHandle) {
@@ -237,9 +351,11 @@ export class SandboxConnection {
 		}
 		this.adapterName = adapterName;
 		this.profile = profile.name;
+		this.resolved = profile;
 		this.setStatus(ctx, "starting");
 		await requireAdapterConsent(ctx, profile);
 		const log = setupLog(ctx);
+		for (const warning of profile.warnings ?? []) log(`pi-sbx · ${warning}`, "warning");
 		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
 		const handle = { adapterName, profile: profile.name, adapter, idleStopMinutes: profile.idleStopMinutes };
 		if (kept && (await reattach(adapter, kept.sandboxId, log))) {
@@ -308,10 +424,7 @@ export class SandboxConnection {
 	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
 	async stop(ctx: ExtensionContext): Promise<void> {
 		sessions.delete(ctx.sessionManager.getSessionId());
-		this.held?.();
-		this.held = undefined;
-		this.release?.();
-		this.release = undefined;
+		this.detach();
 		this.unwatchCost();
 		const sandbox = this.sandbox;
 		this.sandbox = undefined;
@@ -334,11 +447,12 @@ export class SandboxConnection {
 	): Promise<T> {
 		const sandbox = this.sandbox;
 		if (!sandbox) throw new SandboxUnreachableError(this.adapterName, this.failure);
+		const { id } = sandbox;
 		// An operation is activity while it runs (a long command is never stopped), and reaches only a running Sandbox.
 		const release = sandbox.idle?.hold();
 		try {
 			await sandbox.idle?.ready();
-			const result = await operation(sandbox.adapter, sandbox.id);
+			const result = await operation(sandbox.adapter, id);
 			// A Sandbox that answers again is running again; otherwise one failure would mark it unreachable for good.
 			if (this.failure) {
 				this.failure = undefined;
@@ -347,8 +461,17 @@ export class SandboxConnection {
 			return result;
 		} catch (error) {
 			if (signal?.aborted) throw error;
-			this.fail(ctx, error);
-			throw new SandboxUnreachableError(this.adapterName, error);
+			let cause = error;
+			let replaced = false;
+			try {
+				replaced = await this.replaceIfGone(ctx, sandbox, id);
+			} catch (failure) {
+				cause = failure;
+			}
+			// A Sandbox that ended is replaced; the operation is not run again (a command cut at the end may have run in part).
+			if (replaced) throw new SandboxReplacedError(id, sandbox.id);
+			this.fail(ctx, cause);
+			throw new SandboxUnreachableError(this.adapterName, cause);
 		} finally {
 			release?.();
 		}

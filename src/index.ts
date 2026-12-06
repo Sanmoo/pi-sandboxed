@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { createDaytonaAdapter } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
+import { createLambdaMicrovmAdapter } from "./adapters/lambda-microvm.ts";
 import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
@@ -25,7 +26,12 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			adapter: process.env.PI_SBX_ADAPTER || undefined,
 			recreate: process.env.PI_SBX_RECREATE === "1",
 		};
-		const sandbox = new SandboxConnection(request, adapters, (type, data) => pi.appendEntry(type, data));
+		const sandbox = new SandboxConnection(
+			request,
+			adapters,
+			(type, data) => pi.appendEntry(type, data),
+			(content) => pi.sendMessage({ customType: "pi-sbx", content, display: true }),
+		);
 		pi.registerTool(sandboxBashTool(sandbox));
 		pi.registerTool(sandboxReadTool(sandbox));
 		pi.registerTool(sandboxWriteTool(sandbox));
@@ -78,4 +84,5 @@ export default createExtension({
 	docker: createDockerAdapter(),
 	"docker-dind": createDockerDindAdapter(),
 	daytona: createDaytonaAdapter(),
+	"lambda-microvm": createLambdaMicrovmAdapter(),
 });
