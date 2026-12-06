@@ -62,7 +62,7 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	if (!project) {
 		if (request.profile !== undefined) throw new Error(`profile "${request.profile}" not found: ${join(dir, "config.json")} does not exist`);
 		const adapterName = request.adapter ?? readConfig().adapter ?? DEFAULT_ADAPTER;
-		return withEnvironment(undefined, adapterName, adapters, dir, undefined, undefined);
+		return completeProfile({ adapterName, adapters, dir });
 	}
 	const names = Object.keys(project.profiles);
 	if (project.default !== undefined && !names.includes(project.default)) {
@@ -75,28 +75,37 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	const profile = project.profiles[name];
 	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
 	const { carry, postCopy } = project;
+	const { environment } = profile;
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile.
-	if (request.adapter !== undefined) return { ...withEnvironment(undefined, request.adapter, adapters, dir, profile.environment, undefined), carry, postCopy };
-	return { ...withEnvironment(name, profile.adapter, adapters, dir, profile.environment, profile.idleStopMinutes), carry, postCopy };
+	if (request.adapter !== undefined) return completeProfile({ adapterName: request.adapter, environment, carry, postCopy, adapters, dir });
+	return completeProfile({ name, adapterName: profile.adapter, environment, idleStopMinutes: profile.idleStopMinutes, carry, postCopy, adapters, dir });
 }
 
-function withEnvironment(
-	name: string | undefined,
-	adapterName: string,
-	adapters: Record<string, SandboxAdapter>,
-	dir: string,
-	environment: string | undefined,
-	profileIdleStopMinutes: number | undefined,
-): ResolvedProfile {
+interface ProfileChoice {
+	name?: string;
+	adapterName: string;
+	/** Directory name under `dir`; without it, the user's default environment or the built-in one. */
+	environment?: string;
+	/** The profile's own; without it, the user config's. */
+	idleStopMinutes?: number;
+	carry?: string[];
+	postCopy?: string;
+	adapters: Record<string, SandboxAdapter>;
+	/** The repository's `.pi-sbx/`. */
+	dir: string;
+}
+
+/** Turns the chosen adapter, environment and settings into a ResolvedProfile: looks up the adapter, its idleStopMinutes and the environment's Dockerfile. */
+function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, adapters, dir }: ProfileChoice): ResolvedProfile {
 	const adapter = adapters[adapterName];
 	if (!adapter) throw new Error(`unknown Sandbox adapter "${adapterName}"; expected one of: ${Object.keys(adapters).join(", ")}`);
 	const idleStopMinutes = adapter.keepAlive ? (profileIdleStopMinutes ?? globalIdleStopMinutes()) : undefined;
-	if (environment === undefined) return { name, adapterName, adapter, idleStopMinutes, ...fallbackEnvironment(adapter.contract) };
+	if (environment === undefined) return { name, adapterName, adapter, idleStopMinutes, carry, postCopy, ...fallbackEnvironment(adapter.contract) };
 	const environmentDir = join(dir, environment);
 	if (!existsSync(join(environmentDir, "Dockerfile"))) {
 		throw new Error(`Sandbox environment "${environment}" has no Dockerfile: create ${join(environmentDir, "Dockerfile")}`);
 	}
-	return { name, adapterName, adapter, environment: { dir: environmentDir }, source: "project", idleStopMinutes };
+	return { name, adapterName, adapter, environment: { dir: environmentDir }, source: "project", idleStopMinutes, carry, postCopy };
 }
 
 /** The user config's `idleStopMinutes`, read only for adapters that use it, as before profiles. */
