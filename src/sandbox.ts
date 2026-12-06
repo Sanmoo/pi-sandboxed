@@ -28,6 +28,8 @@ interface SandboxHandle {
 	/** The Sandbox profile it was opened with; undefined for the implicit one and an ad hoc `--adapter`. */
 	profile?: string;
 	adapter: SandboxAdapter;
+	/** What the root's keepAlive passes on; undefined means the adapter's default. */
+	idleStopMinutes?: number;
 	id: string;
 	/** Optional CLIs the Contract check found in the Sandbox (#13's context block reads them). */
 	optionalClis: string[];
@@ -92,7 +94,7 @@ export class SandboxConnection {
 			this.sandbox = parentId === undefined ? await this.open(ctx) : this.parentSandbox(ctx, parentId);
 			this.adapterName = this.sandbox.adapterName;
 			this.profile = this.sandbox.profile;
-			if (this.owned) this.release = this.sandbox.adapter.keepAlive?.(this.sandbox.id, (message) => setupLog(ctx)(message, "warning"));
+			if (this.owned) this.release = this.sandbox.adapter.keepAlive?.(this.sandbox.id, (message) => setupLog(ctx)(message, "warning"), this.sandbox.idleStopMinutes);
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
 		} catch (error) {
@@ -124,7 +126,7 @@ export class SandboxConnection {
 		const log = setupLog(ctx);
 		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
 		const record = sandboxRecord(ctx.sessionManager.getEntries());
-		const handle = { adapterName, profile: profile.name, adapter };
+		const handle = { adapterName, profile: profile.name, adapter, idleStopMinutes: profile.idleStopMinutes };
 		if (record?.adapter === adapterName && (await reattach(adapter, record.sandboxId, log))) {
 			return { ...handle, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 		}
