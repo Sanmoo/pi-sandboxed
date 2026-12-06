@@ -1,6 +1,7 @@
 // pi-sandboxed: inert in ordinary sessions; with PI_SBX=1 the session's tools run in a Sandbox.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
+import { createDaytonaAdapter } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
@@ -56,5 +57,8 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 	};
 }
 
-// daytona (#18) is added by its own ticket.
-export default createExtension({ docker: createDockerAdapter(), "docker-dind": createDockerDindAdapter() });
+export default createExtension({
+	docker: createDockerAdapter(),
+	"docker-dind": createDockerDindAdapter(),
+	daytona: createDaytonaAdapter(),
+});

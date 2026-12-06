@@ -147,6 +147,7 @@ test("pi-sbx prune skips an adapter that is not available", () => {
 	const r = runPiSbx(["prune"], { docker: `process.stderr.write("Cannot connect to the Docker daemon"); process.exit(1);` });
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /docker: skipped \(.*Cannot connect to the Docker daemon/);
+	assert.match(r.stdout, /daytona: skipped \(DAYTONA_API_KEY is not set/, "daytona is pruned too, and skipped without a key");
 });
 
 test("--rebuild reaches the extension as PI_SBX_REBUILD=1 and is not passed to pi", () => {

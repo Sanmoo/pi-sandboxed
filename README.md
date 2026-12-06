@@ -2,7 +2,7 @@
 
 A [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) extension that runs a session's tools, subagents included, inside a Sandbox. See `GLOSSARY.md` for the vocabulary and `docs/adr/` for the decisions.
 
-Status: early, not yet released. The extension is inert unless `PI_SBX=1` (set by `pi-sbx`); with it, the session's file and shell tools run in a Sandbox of the `docker` or `docker-dind` adapter (`daytona` is not implemented yet, so its sessions do not open).
+Status: early, not yet released. The extension is inert unless `PI_SBX=1` (set by `pi-sbx`); with it, the session's file and shell tools run in a Sandbox of the `docker`, `docker-dind` or `daytona` adapter.
 
 ## Install
 
@@ -35,6 +35,7 @@ After every turn, new commits in the Sandbox are fetched into your repository as
 
 - `docker`: an unprivileged container without the host's Docker socket.
 - `docker-dind`: the same, but `--privileged`, with the image's own `dockerd` started after the Sandbox is created (and on every resume), so the agent can build and run containers. The inner daemon's data lives in an anonymous volume removed with the Sandbox. A privileged container is not an isolation boundary against a hostile agent; use it only when the task needs Docker.
+- `daytona`: a remote Sandbox on [Daytona](https://www.daytona.io), created from a snapshot named `pi-sbx-<Environment key>` that is built from the Sandbox environment the first time it is used (only the environment directory is uploaded as build context). It needs a Daytona API key in `DAYTONA_API_KEY` on your machine; without it the session does not open. The key is used only by pi-sbx on your machine and never enters the Sandbox. Commands run as root, with the image's `dockerd` started after the Sandbox is created and on every resume. Daytona runs `linux/amd64` only, so the environment's base image needs an amd64 variant. The Sandbox has no idle auto-stop: it stops when the session ends (`pi-sbx prune` deletes stopped ones), so a crashed `pi` leaves it running and billed until you stop it in Daytona. Command output arrives when the command ends, not as it runs.
 
 ## File transfer
 
@@ -55,5 +56,10 @@ Requires Node ≥ 22.18 (runs TypeScript directly).
 npm install
 npm test           # fast tier: offline Seam 1 sessions over a temp-dir double adapter
 npm run test:slow  # slow tier: real adapters (Docker)
+npm run test:daytona  # opt-in, outside the gate: the daytona adapter against the real API (needs DAYTONA_API_KEY; costs money)
 npm run typecheck
 ```
+
+## License notices
+
+`src/adapters/daytona.ts` contains code derived from `@daytona/pi` (Apache-2.0); see `NOTICE` and `LICENSES/Apache-2.0.txt`.

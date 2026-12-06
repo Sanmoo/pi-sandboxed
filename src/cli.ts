@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { createDaytonaAdapter } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { readConfig } from "./config.ts";
 import { prune } from "./lifecycle.ts";
@@ -11,9 +12,9 @@ export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
 
 /** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
-	// Adapters reachable from this machine; an unavailable one is skipped. daytona joins with #18.
+	// Adapters reachable from this machine; an unavailable one (no Docker, no DAYTONA_API_KEY) is skipped.
 	prune: async () => {
-		const adapters = { docker: createDockerAdapter(), "docker-dind": createDockerDindAdapter() };
+		const adapters = { docker: createDockerAdapter(), "docker-dind": createDockerDindAdapter(), daytona: createDaytonaAdapter() };
 		const failures = await prune(adapters, (line) => console.log(line));
 		return failures ? 1 : 0;
 	},
