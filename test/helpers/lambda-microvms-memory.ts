@@ -58,6 +58,8 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 	const images = new Map<string, MemoryImage>();
 	const vms = new Map<string, MemoryVm>();
 	const calls: [method: string, input: unknown][] = [];
+	/** Every request to a running MicroVM's runner, as `METHOD /path`, with when it came. */
+	const requests: { id: string; route: string; at: number }[] = [];
 	let next = 0;
 
 	const image = (identifier: string) => {
@@ -191,7 +193,9 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 		}
 		const path = (sandboxPath: string) => join(found.root, sandboxPath);
 		const where = url.searchParams.get("path") ?? "";
-		switch (`${init.method ?? "GET"} ${url.pathname}`) {
+		const route = `${init.method ?? "GET"} ${url.pathname}`;
+		requests.push({ id: found.id, route, at: Date.now() });
+		switch (route) {
 			case "GET /health":
 				return new Response("ok\n");
 			case "GET /usage": {
@@ -209,7 +213,7 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 		}
 	}) as typeof globalThis.fetch;
 
-	return { clients, fetch, objects, images, vms, calls, hostPath };
+	return { clients, fetch, objects, images, vms, calls, requests, hostPath };
 }
 
 /** Runs the command like the runner: bash in its own process group, answering output frames then the exit code. */

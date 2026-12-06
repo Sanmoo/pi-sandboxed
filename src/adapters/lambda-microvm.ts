@@ -63,6 +63,8 @@ const BASELINE_GB = 2;
 const SNAPSHOT_GB = BASELINE_GB;
 /** The Price List API is served from us-east-1 only (among a few), whatever region the MicroVMs run in. */
 const PRICING_REGION = "us-east-1";
+/** keepAlive pings per idle interval: a ping every 60 s kept a 120 s idle policy from suspending (spike #60). */
+const PINGS_PER_IDLE_INTERVAL = 5;
 const GONE_STATES = ["TERMINATING", "TERMINATED"];
 const STOPPED_STATES = ["SUSPENDED"];
 
@@ -349,6 +351,30 @@ export function createLambdaMicrovmAdapter({
 
 		async resume(id) {
 			await (await microvms()).resumeMicrovm({ microvmIdentifier: id });
+		},
+
+		// The service suspends a MicroVM after its idle policy's time without ingress traffic, and a command that prints
+		// nothing makes none: the session's pings keep it running, open exec or not.
+		keepAlive(id, warn, idleStopMinutes = DEFAULT_IDLE_STOP_MINUTES) {
+			const period = (idleStopMinutes * 60_000) / PINGS_PER_IDLE_INTERVAL;
+			let released = false;
+			let timer: NodeJS.Timeout | undefined;
+			// The next ping is scheduled only once this one settles, so a slow one is never overlapped.
+			const ping = async () => {
+				try {
+					await (await request(id, "/health")).arrayBuffer();
+				} catch (error) {
+					if (!released) warn(`pi-sbx · keepAlive of MicroVM ${id} failed, retrying in ${period / 1000}s: ${(error as Error).message}`);
+				}
+				if (released) return;
+				timer = setTimeout(ping, period);
+				timer.unref();
+			};
+			void ping();
+			return () => {
+				released = true;
+				clearTimeout(timer);
+			};
 		},
 
 		async destroy(id) {
