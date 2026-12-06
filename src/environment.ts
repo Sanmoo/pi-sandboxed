@@ -14,6 +14,11 @@ export const BUILTIN_DOCKERD_ENVIRONMENT: SandboxEnvironment = {
 	dir: fileURLToPath(new URL("../environment-dockerd", import.meta.url)),
 };
 
+/** The built-in environment for adapters whose Contract needs `python3` (lambda-microvm): the minimal one plus Python. */
+export const BUILTIN_PYTHON_ENVIRONMENT: SandboxEnvironment = {
+	dir: fileURLToPath(new URL("../environment-python", import.meta.url)),
+};
+
 /** Canonical hash of the environment's files (sorted relative paths, each with its sha256) plus the adapter. */
 export function environmentKey(environment: SandboxEnvironment, adapterName: string): string {
 	const files = readdirSync(environment.dir, { recursive: true, withFileTypes: true })
@@ -37,7 +42,12 @@ export type EnvironmentSource = "project" | "user" | "built-in";
 export function fallbackEnvironment(contract: readonly string[] = []): { environment: SandboxEnvironment; source: EnvironmentSource } {
 	const user = join(configDir(), "environment");
 	if (existsSync(join(user, "Dockerfile"))) return { environment: { dir: user }, source: "user" };
-	return { environment: contract.includes("dockerd") ? BUILTIN_DOCKERD_ENVIRONMENT : BUILTIN_ENVIRONMENT, source: "built-in" };
+	const builtin = contract.includes("dockerd")
+		? BUILTIN_DOCKERD_ENVIRONMENT
+		: contract.includes("python3")
+			? BUILTIN_PYTHON_ENVIRONMENT
+			: BUILTIN_ENVIRONMENT;
+	return { environment: builtin, source: "built-in" };
 }
 
 /** The git work tree holding `cwd`, or `cwd` itself outside one. */
