@@ -140,6 +140,30 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 	}
 }
 
+/** Past this the fetch is given up, so it never holds up the Sandbox's creation for long. */
+const FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * Fetches `origin` on the host and tells how many commits the current branch is behind its upstream; undefined when
+ * it is not behind or that cannot be known (detached HEAD, no upstream, no `origin`, no network or credentials).
+ * Only fetches: no ref of the user's branches moves.
+ */
+export async function behindUpstreamNotice(cwd: string): Promise<string | undefined> {
+	// Like the outgoing sync's fetch: a credential prompt would hang the session's opening.
+	const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+	const quiet = (...args: string[]) =>
+		run("git", args, { cwd, env, timeout: FETCH_TIMEOUT_MS }).then(({ stdout }) => stdout.trim(), () => undefined);
+	const branch = await quiet("symbolic-ref", "-q", "--short", "HEAD");
+	const upstream = branch && (await quiet("rev-parse", "--abbrev-ref", "@{upstream}"));
+	if (!upstream || (await quiet("fetch", "-q", "origin")) === undefined) return undefined;
+	const behind = Number(await quiet("rev-list", "--count", "HEAD..@{upstream}"));
+	if (!(behind > 0)) return undefined;
+	return (
+		`${branch} is ${behind} commit${behind === 1 ? "" : "s"} behind ${upstream}: the Sandbox was created from the local ${branch}, ` +
+		`without them. To work on the latest, run \`git fetch\` in the Sandbox and base your work on ${upstream}.`
+	);
+}
+
 /**
  * `url` without the credentials a host may keep in it (`https://user:token@…`): http(s) loses all userinfo (a
  * token can be the user name), other URLs only the password (`ssh://git@…` needs its user). Non-URLs are unchanged.
