@@ -23,8 +23,8 @@ export interface UiDouble {
 	notifications: { message: string; type?: string }[];
 	/** Titles of every select/confirm/input/editor dialog opened. */
 	prompts: string[];
-	/** Scripted answers to select/confirm/input, in order; when empty they answer as if dismissed. */
-	answers: (string | boolean)[];
+	/** Scripted answers to select/confirm/input, in order; when empty they answer as if dismissed. A promise keeps the dialog open until it settles. */
+	answers: (string | boolean | Promise<string | boolean | undefined>)[];
 }
 
 export interface Seam1Options {
@@ -173,7 +173,7 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 function createUiContext(ui: UiDouble) {
 	return {
 		select: async (title: string) => (ui.prompts.push(title), ui.answers.shift()),
-		confirm: async (title: string) => (ui.prompts.push(title), ui.answers.shift() === true),
+		confirm: async (title: string) => (ui.prompts.push(title), (await ui.answers.shift()) === true),
 		input: async (title: string) => (ui.prompts.push(title), ui.answers.shift()),
 		editor: async (title: string) => void ui.prompts.push(title),
 		notify: (message: string, type?: string) => ui.notifications.push({ message, type }),

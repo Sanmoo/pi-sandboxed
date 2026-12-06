@@ -32,6 +32,10 @@ _Avoid_: image tag, cache key
 The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`, `tar`, `find`, `grep`, and `dockerd` where the adapter needs it).
 _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contract"
 
+**Idle stop**:
+The Sandbox of a root session on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); Pi stays open and the next use resumes it.
+_Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state)
+
 **Cost estimate**:
 What a Sandbox has cost over its whole life (running and stopped, across every session that used it), in USD, as its provider estimates it at list price before credits. It is not the bill.
 _Avoid_: credits, billing, spend

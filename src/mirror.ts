@@ -56,7 +56,7 @@ export async function mirrorPromptedPaths(
 	const all = [...paths.skills, ...paths.docs];
 	if (!all.length) return;
 	const warn = setupLog(ctx);
-	await sandbox.attempt((adapter, id) => {
+	await sandbox.attempt((adapter, id, ready) => {
 		const key = (path: string) => `${adapter.name}\0${id}\0${path}`;
 		const missing = all.filter((path) => !mirrors.has(key(path)));
 		const absent = paths.docs.filter((path) => missing.includes(path) && !existsSync(path));
@@ -66,7 +66,7 @@ export async function mirrorPromptedPaths(
 		}
 		const toSend = missing.filter((path) => !absent.includes(path));
 		if (toSend.length) {
-			const mirror = send(adapter, id, toSend).catch((error) =>
+			const mirror = ready().then(() => send(adapter, id, toSend)).catch((error) =>
 				warn(
 					`pi-sbx · could not copy ${toSend.join(", ")} into the Sandbox: ${error instanceof Error ? error.message : error}`,
 					"warning",
