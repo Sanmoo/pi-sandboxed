@@ -139,15 +139,83 @@ test("prune terminates the adapter's suspended MicroVMs, found through its image
 	assert.equal(double.vms.get(running)?.state, "RUNNING");
 });
 
-const warnings = (h: Seam1) => h.ui.notifications.filter((n) => n.type === "warning").map((n) => n.message);
+/** A tiny idleStopMinutes (about 120 ms) stands in for mocked timers, as in idle-stop.test.ts. */
+const MINUTES = 0.002;
+const INTERVAL_MS = MINUTES * 60_000;
 
-/** Waits (up to 2 s) until `condition` holds. */
-async function until(condition: () => boolean, what: string) {
-	for (let waited = 0; !condition(); waited += 20) {
-		if (waited > 2000) assert.fail(`timed out waiting for ${what}`);
-		await sleep(20);
+async function until(what: string, condition: () => boolean, timeoutMs = 3000) {
+	const deadline = Date.now() + timeoutMs;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}`);
+		await sleep(10);
 	}
 }
+
+test("the MicroVM's idle policy follows idleStopMinutes", async () => {
+	const double = lambdaMicrovmsMemoryDouble();
+	const h = await open(double, configDir({ lambdaMicrovm: CONFIG, idleStopMinutes: 15 }));
+	await h.dispose();
+	assert.equal(errors(h), "");
+	const [, run] = double.calls.find(([method]) => method === "runMicrovm") as [string, { idlePolicy: { maxIdleDurationSeconds: number } }];
+	assert.equal(run.idlePolicy.maxIdleDurationSeconds, 900);
+});
+
+test("keepAlive pings the runner through a silent exec; idle stop suspends the MicroVM and the next use resumes it intact", async () => {
+	const double = lambdaMicrovmsMemoryDouble();
+	const h = await open(double, configDir({ lambdaMicrovm: CONFIG, idleStopMinutes: MINUTES }));
+	try {
+		const [vm] = double.vms.values();
+		const started = await h.callTool("bash", { command: "echo kept > file; sleep 30 >/dev/null 2>&1 & echo $! > pid" });
+		assert.equal(started.isError, false, started.text);
+
+		// The service suspends a MicroVM without ingress traffic, and a silent command makes none (spike #60).
+		const from = Date.now();
+		const silent = await h.callTool("bash", { command: `sleep ${(INTERVAL_MS * 6) / 1000}` });
+		const to = Date.now();
+		assert.equal(silent.isError, false, silent.text);
+		const times = [from, ...double.requests.filter((r) => r.id === vm.id && r.at >= from && r.at <= to).map((r) => r.at), to];
+		const gaps = times.slice(1).map((t, i) => t - times[i]);
+		assert.ok(Math.max(...gaps) < INTERVAL_MS, `traffic gaps during the exec: ${gaps.join(", ")} ms`);
+		assert.ok(double.requests.some((r) => r.id === vm.id && r.route === "GET /health" && r.at > from && r.at < to));
+
+		await until("the idle stop", () => vm.state === "SUSPENDED" && h.ui.statuses.get("pi-sbx") === "sbx · lambda-microvm · stopped (idle)");
+		const count = double.requests.length;
+		await sleep(INTERVAL_MS);
+		assert.equal(double.requests.length, count, "no keepAlive once idle-stopped");
+
+		const back = await h.callTool("bash", { command: 'cat file; kill -0 "$(cat pid)" && echo alive; kill "$(cat pid)"' });
+		assert.equal(back.text, "kept\nalive\n");
+		assert.equal(vm.state, "RUNNING");
+	} finally {
+		await h.dispose();
+	}
+});
+
+test("keepAlive turns failed pings into warnings, keeps trying, and stops on release", async () => {
+	const double = lambdaMicrovmsMemoryDouble();
+	const adapter = createLambdaMicrovmAdapter({ config: () => CONFIG, clients: double.clients, fetch: double.fetch });
+	const id = await adapter.create(await adapter.ensureImage({ dir: repository({ Dockerfile: "FROM alpine:3.22\n" }) }, "key", () => {}));
+	const vm = double.vms.get(id)!;
+	const pings = () => double.requests.filter((r) => r.route === "GET /health").length;
+	const warnings: string[] = [];
+	const release = adapter.keepAlive!(id, (message) => warnings.push(message), MINUTES);
+	try {
+		await until("a ping", () => pings() > 0);
+		vm.state = "SUSPENDED";
+		await until("a warning", () => warnings.length > 0);
+		assert.match(warnings[0], /keepAlive.*MicroVM/);
+		vm.state = "RUNNING";
+		const count = pings();
+		await until("pings again", () => pings() > count);
+	} finally {
+		release();
+	}
+	const count = pings();
+	await sleep(INTERVAL_MS);
+	assert.equal(pings(), count, "no ping after release");
+});
+
+const warnings = (h: Seam1) => h.ui.notifications.filter((n) => n.type === "warning").map((n) => n.message);
 
 /** Prompts once and returns everything the model was sent. */
 async function modelContext(h: Seam1) {
@@ -164,7 +232,7 @@ test("the user and the agent are warned 30 and 5 minutes before the MicroVM's 8 
 	const h = await open(double, configDir());
 	try {
 		const ending = () => warnings(h).filter((w) => /Sandbox ends in about 5 minutes.*commit and push/i.test(w));
-		await until(() => ending().length === 2, "both warnings");
+		await until("both warnings", () => ending().length === 2);
 		const context = await modelContext(h);
 		assert.equal(context.match(/Sandbox ends in about 5 minutes/g)?.length, 2, context);
 		assert.equal(h.shutdowns(), 0);
