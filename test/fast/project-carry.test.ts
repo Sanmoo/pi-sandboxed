@@ -35,6 +35,8 @@ interface OpenOptions {
 	ui?: boolean;
 	persist?: boolean;
 	sessionFile?: string;
+	/** `-P` (PI_SBX_PROFILE) or `--adapter` (PI_SBX_ADAPTER). */
+	env?: Record<string, string>;
 	/** Runs in the open session, e.g. to make Pi write its session file. */
 	during?: (h: Awaited<ReturnType<typeof startSeam1>>) => Promise<unknown>;
 }
@@ -43,7 +45,7 @@ async function open(adapter: TempDirAdapter, cwd: string, config: string, option
 	const failureFile = join(tempDir("failure"), "failure");
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: undefined, PI_SBX_PROFILE: undefined, PI_SBX_CONFIG_DIR: config, PI_SBX_FAILURE_FILE: failureFile },
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: undefined, PI_SBX_PROFILE: undefined, PI_SBX_CONFIG_DIR: config, PI_SBX_FAILURE_FILE: failureFile, ...options.env },
 		cwd,
 		ui: options.ui,
 		answers: options.answers,
@@ -157,4 +159,69 @@ test("a project carry or postCopy of the wrong type is a clear error", async () 
 	assert.match(carry.failure ?? "", /invalid project config .*"carry" must be a list of paths/);
 	const postCopy = await open(createTempDirAdapter(), repository({ postCopy: ["npm ci"] }), userConfig());
 	assert.match(postCopy.failure ?? "", /invalid project config .*"postCopy" must be a command string/);
+});
+
+/** Two `double` profiles: `local` without carry/postCopy, and the default `fast` with `profile` (its own keys). */
+const withProfile = (project: Record<string, unknown>, profile: Record<string, unknown>) => ({
+	default: "fast",
+	...project,
+	profiles: { local: { adapter: "double" }, fast: { adapter: "double", ...profile } },
+});
+
+test("a profile carry enters with the project and user carry, each once; its postCopy replaces the project's, after the user's", async () => {
+	const adapter = createTempDirAdapter();
+	const cwd = repository(
+		withProfile({ carry: [".codegraph"], postCopy: "echo project >> order" }, { carry: ["node_modules", ".codegraph"], postCopy: "echo profile >> order" }),
+	);
+	const opened = await open(adapter, cwd, userConfig({ carry: [".env"], postCopy: "echo global >> order" }), { answers: [true] });
+	assert.equal(opened.failure, undefined);
+	const ws = adapter.hostPath("sbx-1", "workspace");
+	assert.equal(readFileSync(join(ws, "node_modules/dep/index.js"), "utf8"), "x\n");
+	assert.equal(readFileSync(join(ws, ".codegraph/codegraph.db"), "utf8"), "index\n");
+	assert.equal(readFileSync(join(ws, ".env"), "utf8"), "SECRET=1\n");
+	assert.equal(readFileSync(join(ws, "order"), "utf8"), "global\nprofile\n");
+	assert.match(lines(opened.log), /extra paths: \.env, \.codegraph, node_modules$/m);
+	assert.equal(opened.prompts.length, 1);
+	assert.match(opened.prompts[0], /\.codegraph, node_modules/, "consent shows the combined project and profile list");
+});
+
+test('a profile postCopy of "" runs only the user\'s; a profile without the keys keeps the project\'s', async () => {
+	const config = userConfig({ postCopy: "echo global >> order" });
+	const cwd = repository(withProfile({ postCopy: "echo project >> order" }, { postCopy: "" }));
+	const empty = createTempDirAdapter();
+	assert.equal((await open(empty, cwd, config)).failure, undefined);
+	assert.equal(readFileSync(join(empty.hostPath("sbx-1", "workspace"), "order"), "utf8"), "global\n");
+
+	const plain = createTempDirAdapter();
+	assert.equal((await open(plain, cwd, config, { env: { PI_SBX_PROFILE: "local" } })).failure, undefined);
+	assert.equal(readFileSync(join(plain.hostPath("sbx-1", "workspace"), "order"), "utf8"), "global\nproject\n");
+});
+
+test("a profile carry with a new path asks again; a profile within an allowed list does not", async () => {
+	const adapter = createTempDirAdapter();
+	const cwd = repository(withProfile({ carry: [".env"] }, { carry: ["node_modules"] }));
+	const config = userConfig();
+	assert.equal((await open(adapter, cwd, config, { env: { PI_SBX_PROFILE: "local" }, answers: [true] })).prompts.length, 1);
+	const fast = await open(adapter, cwd, config, { answers: [true] });
+	assert.equal(fast.prompts.length, 1, "node_modules was never allowed");
+	assert.equal(fast.failure, undefined);
+	assert.deepEqual((await open(adapter, cwd, config, { env: { PI_SBX_PROFILE: "local" } })).prompts, [], "a subset of an allowed list");
+});
+
+test("an ad hoc --adapter gets only the top-level carry and postCopy", async () => {
+	const adapter = createTempDirAdapter();
+	const cwd = repository(withProfile({ postCopy: "echo project >> order" }, { carry: ["node_modules"], postCopy: "echo profile >> order" }));
+	const opened = await open(adapter, cwd, userConfig(), { env: { PI_SBX_ADAPTER: "double" } });
+	assert.equal(opened.failure, undefined);
+	assert.deepEqual(opened.prompts, []);
+	const ws = adapter.hostPath("sbx-1", "workspace");
+	assert.equal(existsSync(join(ws, "node_modules")), false);
+	assert.equal(readFileSync(join(ws, "order"), "utf8"), "project\n");
+});
+
+test("a profile carry or postCopy of the wrong type is an invalid-config error naming the profile", async () => {
+	const carry = await open(createTempDirAdapter(), repository(withProfile({}, { carry: "node_modules" })), userConfig());
+	assert.match(carry.failure ?? "", /invalid project config .*profile "fast": "carry" must be a list of paths/);
+	const postCopy = await open(createTempDirAdapter(), repository(withProfile({}, { postCopy: ["npm ci"] })), userConfig());
+	assert.match(postCopy.failure ?? "", /invalid project config .*profile "fast": "postCopy" must be a command string/);
 });

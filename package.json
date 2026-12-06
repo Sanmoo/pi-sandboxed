@@ -24,6 +24,7 @@
     "node": ">=22.18"
   },
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "test": "node --test \"test/fast/**/*.test.ts\"",
     "test:slow": "node --test --test-concurrency=1 \"test/slow/**/*.test.ts\"",
     "test:daytona": "node --test --test-concurrency=1 \"test/remote/**/*.test.ts\"",

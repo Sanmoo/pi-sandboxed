@@ -1,0 +1,6 @@
+#!/bin/sh
+# Reinstalls the host's dependencies when a merge (e.g. git pull) changed package-lock.json.
+if git rev-parse -q --verify ORIG_HEAD >/dev/null && ! git diff --quiet ORIG_HEAD HEAD -- package-lock.json; then
+	echo "package-lock.json changed: npm ci"
+	npm ci --no-audit --no-fund
+fi

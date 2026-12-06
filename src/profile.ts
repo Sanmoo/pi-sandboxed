@@ -22,6 +22,10 @@ export interface ProjectProfile {
 	environment?: string;
 	/** Overrides the user config's `idleStopMinutes` for this profile. */
 	idleStopMinutes?: number;
+	/** Added to the project's top-level `carry` (ADR-0011). */
+	carry?: string[];
+	/** Replaces the project's top-level `postCopy`; `""` runs none (ADR-0011). */
+	postCopy?: string;
 }
 
 /** The project's `.pi-sbx/config.json`. */
@@ -44,7 +48,7 @@ export interface ResolvedProfile {
 	source: EnvironmentSource;
 	/** For adapters that implement `keepAlive`; undefined means the adapter's default. */
 	idleStopMinutes?: number;
-	/** The project config's `carry` and `postCopy`, whatever the profile. */
+	/** The project config's top-level `carry` plus the profile's, and the profile's `postCopy` or else the top-level one. */
 	carry?: string[];
 	postCopy?: string;
 	/** What the project config sets that is ignored, to show the user. */
@@ -76,16 +80,24 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	}
 	const profile = project.profiles[name];
 	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
-	const { carry, postCopy } = project;
 	const { environment } = profile;
 	// A cloned repository must not point the adapter at someone else's AWS resources (#35).
 	const warnings =
 		"lambdaMicrovm" in project
 			? [`.pi-sbx/config.json sets "lambdaMicrovm", which is ignored: the lambda-microvm adapter reads it only from your user config (pi-sbx lambda-microvm-setup)`]
 			: undefined;
-	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile.
-	const choice = request.adapter !== undefined ? { adapterName: request.adapter } : { name, adapterName: profile.adapter, idleStopMinutes: profile.idleStopMinutes };
-	return { ...completeProfile({ ...choice, environment, carry, postCopy, adapters, dir }), warnings };
+	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile: only the top-level carry and postCopy.
+	const choice =
+		request.adapter !== undefined
+			? { adapterName: request.adapter, carry: project.carry, postCopy: project.postCopy }
+			: {
+					name,
+					adapterName: profile.adapter,
+					idleStopMinutes: profile.idleStopMinutes,
+					carry: [...new Set([...(project.carry ?? []), ...(profile.carry ?? [])])],
+					postCopy: profile.postCopy ?? project.postCopy,
+				};
+	return { ...completeProfile({ ...choice, environment, adapters, dir }), warnings };
 }
 
 interface ProfileChoice {
@@ -151,6 +163,8 @@ function readProjectConfig(file: string, adapterNames: string[]): ProjectConfig 
 		if (profile.idleStopMinutes !== undefined && !isPositiveNumber(profile.idleStopMinutes)) {
 			throw invalid(`profile "${name}": "idleStopMinutes" must be a positive number of minutes, got ${JSON.stringify(profile.idleStopMinutes)}`);
 		}
+		const profileCarryPostCopy = carryPostCopyError(profile);
+		if (profileCarryPostCopy) throw invalid(`profile "${name}": ${profileCarryPostCopy}`);
 	}
 	return config as unknown as ProjectConfig;
 }
