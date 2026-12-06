@@ -165,7 +165,7 @@ test("every remote tool, and !cmd, fails closed when the Sandbox is unreachable"
 
 test("the model sees the remote built-ins and allowlisted tools, not other extensions' tools", async () => {
 	const other = (pi: ExtensionAPI) => {
-		for (const name of ["web_search", "TaskCreate", "subagent", "codemode", "tool_search", "host_shell"]) {
+		for (const name of ["web_search", "fetch_content", "TaskCreate", "subagent", "codemode", "tool_search", "host_shell"]) {
 			pi.registerTool({ ...createBashToolDefinition("/"), name, label: name });
 		}
 	};

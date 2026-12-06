@@ -62,14 +62,31 @@ test("with a token, each command gets GH_TOKEN and git gets it from the credenti
 	});
 });
 
-test("without a token the Sandbox opens with no credential and a log line pointing to pi-sbx github-setup", async () => {
-	await withSession(undefined, async (h) => {
+test("without a token for a GitHub origin the session does not open, creates no Sandbox and points to pi-sbx github-setup", async () => {
+	await withSession(undefined, async (h, adapter) => {
+		const errors = h.ui.notifications.filter((n) => n.type === "error").map((n) => n.message).join("\n");
+		assert.match(errors, /session does not open: no GitHub token for acme\/widget.*pi-sbx github-setup/);
+		assert.equal(h.shutdowns(), 1);
+		assert.deepEqual(await adapter.list(), []);
+	});
+});
+
+test("an origin that is not on GitHub needs no token: the session opens without credential", async () => {
+	const adapter = createTempDirAdapter();
+	const h = await startSeam1({
+		extensions: [createExtension({ double: adapter })],
+		prepare: (cwd) => initCheckout(cwd, "https://gitlab.com/acme/widget.git"),
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: githubConfigDir() },
+	});
+	try {
 		const log = h.ui.notifications.map((n) => n.message);
-		assert.ok(log.some((line) => /github: no token for acme\/widget.*pi-sbx github-setup/.test(line)), log.join("\n"));
+		assert.ok(log.some((line) => /github: origin is not on GitHub/.test(line)), log.join("\n"));
 		assert.match(log.at(-1)!, /ready in/);
 		const result = await h.callTool("bash", { command: 'echo "[${GH_TOKEN-unset}] [${GIT_CONFIG_COUNT-unset}]"' });
 		assert.equal(result.text.trim(), "[unset] [unset]");
-	});
+	} finally {
+		await h.dispose();
+	}
 });
 
 test("a resumed session that reattaches its Sandbox logs the credential state and still injects the token", async () => {

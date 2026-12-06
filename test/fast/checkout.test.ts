@@ -6,16 +6,16 @@ import { test } from "node:test";
 import { withoutCredentials } from "../../src/checkout.ts";
 import { createExtension } from "../../src/index.ts";
 import { git, makeRepo } from "../helpers/git-repo.ts";
+import { githubConfigDir, TOKEN } from "../helpers/github.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter, type TempDirAdapter } from "../helpers/temp-dir-adapter.ts";
-import { tempDir } from "../helpers/temp.ts";
 
 async function withRepoSession(
 	config: Record<string, unknown>,
 	env: Record<string, string>,
 	body: (h: Seam1, adapter: TempDirAdapter, workspace: string) => Promise<void>,
 ) {
-	const configDir = tempDir("config");
+	const configDir = githubConfigDir(TOKEN, "app");
 	writeFileSync(join(configDir, "config.json"), JSON.stringify(config));
 	const adapter = createTempDirAdapter();
 	const h = await startSeam1({
@@ -87,7 +87,7 @@ test("a failing post-copy command is a warning and the session still opens", asy
 });
 
 test("credentials in the host's origin URL never enter the Sandbox", async () => {
-	const configDir = tempDir("config");
+	const configDir = githubConfigDir(TOKEN, "app");
 	const adapter = createTempDirAdapter();
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
@@ -114,4 +114,23 @@ test("withoutCredentials drops userinfo from http(s) URLs and passwords elsewher
 	assert.equal(withoutCredentials("git@github.com:acme/app.git"), "git@github.com:acme/app.git");
 	assert.equal(withoutCredentials("/srv/git/app.git"), "/srv/git/app.git");
 	assert.equal(withoutCredentials("https://github.com/acme/app.git"), "https://github.com/acme/app.git");
+});
+
+test("commits in the Sandbox carry the host's git identity", async () => {
+	const adapter = createTempDirAdapter();
+	const h = await startSeam1({
+		extensions: [createExtension({ double: adapter })],
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: githubConfigDir(TOKEN, "app") },
+		prepare: (cwd) => {
+			makeRepo(cwd);
+			git(cwd, "config", "user.name", "Ana O'Neil");
+			git(cwd, "config", "user.email", "ana@example.com");
+		},
+	});
+	try {
+		const result = await h.callTool("bash", { command: "git commit -q --allow-empty -m id && git log -1 --format='%an <%ae>'" });
+		assert.equal(result.text.trim(), "Ana O'Neil <ana@example.com>", result.text);
+	} finally {
+		await h.dispose();
+	}
 });
