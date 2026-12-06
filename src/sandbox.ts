@@ -230,6 +230,9 @@ export class SandboxConnection {
 	}
 
 	private setStatus(ctx: ExtensionContext, status: SandboxStatus) {
-		ctx.ui.setStatus(STATUS_KEY, ["sbx", this.profile, this.adapterName, status].filter(Boolean).join(" · "));
+		// The adapter in parentheses, bare when it repeats the profile's name or there is none yet.
+		const { profile, adapterName } = this;
+		const who = profile && profile !== adapterName ? `${profile} (${adapterName})` : adapterName;
+		ctx.ui.setStatus(STATUS_KEY, ["sbx", who, status].filter(Boolean).join(" · "));
 	}
 }
