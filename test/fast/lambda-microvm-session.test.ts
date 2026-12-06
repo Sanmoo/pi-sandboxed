@@ -70,7 +70,7 @@ test("a lambda-microvm session opens a MicroVM from a tagged image, runs bash in
 		const [vm] = double.vms.values();
 		assert.equal(readFileSync(double.hostPath(vm.id, "/workspace/marker"), "utf8"), "sbx\n");
 		assert.equal(existsSync(join(h.cwd, "marker")), false, "nothing written on the host cwd");
-		assert.equal(h.ui.statuses.get("pi-sbx"), "sbx · lambda-microvm · running");
+		assert.match(h.ui.statuses.get("pi-sbx") ?? "", /^sbx · lambda-microvm · running( · <\$0\.01)?$/);
 		const [image] = double.images.values();
 		assert.match(image.name, /^pi-sbx-/);
 		assert.deepEqual(image.tags, { "pi-sandboxed.adapter": "lambda-microvm" });
@@ -178,7 +178,7 @@ test("keepAlive pings the runner through a silent exec; idle stop suspends the M
 		assert.ok(Math.max(...gaps) < INTERVAL_MS, `traffic gaps during the exec: ${gaps.join(", ")} ms`);
 		assert.ok(double.requests.some((r) => r.id === vm.id && r.route === "GET /health" && r.at > from && r.at < to));
 
-		await until("the idle stop", () => vm.state === "SUSPENDED" && h.ui.statuses.get("pi-sbx") === "sbx · lambda-microvm · stopped (idle)");
+		await until("the idle stop", () => vm.state === "SUSPENDED" && /^sbx · lambda-microvm · stopped \(idle\)( · |$)/.test(h.ui.statuses.get("pi-sbx") ?? ""));
 		const count = double.requests.length;
 		await sleep(INTERVAL_MS);
 		assert.equal(double.requests.length, count, "no keepAlive once idle-stopped");
@@ -253,7 +253,7 @@ test("a MicroVM that ended is replaced on the next use from the checkout, tellin
 		assert.equal(result.text, "fresh\n");
 		assert.equal(double.vms.get("microvm-2")?.state, "RUNNING");
 		assert.match(warnings(h).join("\n"), /previous Sandbox.*microvm-1.*state was lost/);
-		assert.equal(h.ui.statuses.get("pi-sbx"), "sbx · lambda-microvm · running");
+		assert.match(h.ui.statuses.get("pi-sbx") ?? "", /^sbx · lambda-microvm · running( · <\$0\.01)?$/);
 		assert.match(await modelContext(h), /previous Sandbox.*microvm-1.*state was lost/);
 		assert.equal(h.shutdowns(), 0);
 	} finally {

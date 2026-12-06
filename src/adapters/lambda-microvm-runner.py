@@ -6,9 +6,10 @@
 #   GET /health; POST /exec {command, env, cwd} answering frames (one type byte, a 4-byte big-endian length, the
 #   payload): `o` output, then `x` the exit code as JSON (null when killed by a signal), closing the request kills the
 #   command's process group; POST /send?path=<dir> extracts the tar body there; GET /receive?path=<path> answers a tar
-#   holding the path under its basename.
+#   holding the path under its basename; GET /usage answers what the hooks counted, `{seconds, starts, suspends}`.
 # - the MicroVM lifecycle hooks (PI_SBX_RUNNER_HOOKS_PORT, 9000): the run hook's payload `{"token": ...}` sets the token,
-#   kept on disk (PI_SBX_RUNNER_STATE) so a restarted runner still knows it.
+#   kept on disk (PI_SBX_RUNNER_STATE) so a restarted runner still knows it. The run, suspend and resume hooks count the
+#   seconds the MicroVM runs (the Cost estimate; no AWS API gives it), its starts and its suspends.
 import hmac
 import json
 import os
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -47,6 +49,35 @@ def write_token(token):
     with os.fdopen(fd, "w") as f:
         f.write(token)
     os.replace(tmp, TOKEN_FILE)
+
+
+class Usage:
+    """Seconds on, from each run or resume hook to the next suspend hook, by the monotonic clock."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seconds = 0.0
+        self.since = None  # set while running
+        self.starts = 0
+        self.suspends = 0
+
+    def hook(self, name):
+        with self.lock:
+            if name in ("run", "resume") and self.since is None:
+                self.since = time.monotonic()
+                self.starts += 1
+            elif name == "suspend" and self.since is not None:
+                self.seconds += time.monotonic() - self.since
+                self.since = None
+                self.suspends += 1
+
+    def report(self):
+        with self.lock:
+            running = 0 if self.since is None else time.monotonic() - self.since
+            return {"seconds": self.seconds + running, "starts": self.starts, "suspends": self.suspends}
+
+
+USAGE = Usage()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -114,7 +145,11 @@ class Api(Handler):
         handler(parse_qs(url.query).get("path", [""])[0])
 
     def do_GET(self):
-        self.route({"/health": lambda _: self.reply(200, "ok\n"), "/receive": self.receive})
+        self.route({
+            "/health": lambda _: self.reply(200, "ok\n"),
+            "/receive": self.receive,
+            "/usage": lambda _: self.reply(200, json.dumps(USAGE.report())),
+        })
 
     def do_POST(self):
         self.route({"/exec": lambda _: self.exec(), "/send": self.send})
@@ -221,6 +256,7 @@ class Api(Handler):
 class Hooks(Handler):
     def do_POST(self):
         body = b"".join(self.body())
+        USAGE.hook(self.path[len(HOOKS):] if self.path.startswith(HOOKS) else "")
         # Only the first run hook sets the token, so nothing can replace it later.
         if self.path == HOOKS + "run" and read_token() is None:
             token = json.loads(body or b"{}").get("token")

@@ -22,8 +22,9 @@ import type {
 	TerminateMicrovmRequest,
 	UpdateMicrovmImageRequest,
 } from "@aws-sdk/client-lambda-microvms";
+import type { GetProductsRequest, GetProductsResponse } from "@aws-sdk/client-pricing";
 import type { DeleteObjectRequest, PutObjectCommandInput } from "@aws-sdk/client-s3";
-import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
+import { CostEstimateNotPermittedError, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
 import { configDir, type LambdaMicrovmConfig, lambdaMicrovmConfig } from "../config.ts";
 import { WORKSPACE } from "../sandbox.ts";
 import { zip } from "../zip.ts";
@@ -54,6 +55,14 @@ const BUILD_TIMEOUT_MS = 15 * 60_000;
 /** The service caps auth tokens at an hour; a new one is fetched a while before that. */
 const TOKEN_MINUTES = 60;
 const TOKEN_REFRESH_MS = 50 * 60_000;
+/** The baseline a MicroVM is billed for (ADR-0008: $0.126/h on arm64 in us-east-1 is 1 vCPU plus 2 GB). */
+const BASELINE_VCPUS = 1;
+const BASELINE_GB = 2;
+// shortcut: a snapshot is billed by the memory and disk it holds, which no API gives; the baseline memory stands in for
+// it, and snapshot storage (about $0.0001/GB-hour) is left out. Upgrade if estimates drift from the bill.
+const SNAPSHOT_GB = BASELINE_GB;
+/** The Price List API is served from us-east-1 only (among a few), whatever region the MicroVMs run in. */
+const PRICING_REGION = "us-east-1";
 /** keepAlive pings per idle interval: a ping every 60 s kept a 120 s idle policy from suspending (spike #60). */
 const PINGS_PER_IDLE_INTERVAL = 5;
 const GONE_STATES = ["TERMINATING", "TERMINATED"];
@@ -84,9 +93,15 @@ export interface S3Client {
 	deleteObject(input: DeleteObjectRequest): Promise<unknown>;
 }
 
+/** The part of `@aws-sdk/client-pricing`'s `Pricing` this adapter uses. */
+export interface PricingClient {
+	getProducts(input: GetProductsRequest): Promise<Pick<GetProductsResponse, "PriceList">>;
+}
+
 export interface LambdaMicrovmClients {
 	microvms: MicrovmsClient;
 	s3: S3Client;
+	pricing: PricingClient;
 }
 
 export interface LambdaMicrovmAdapterOptions {
@@ -154,8 +169,12 @@ export function createLambdaMicrovmAdapter({
 		if (injected) return Promise.resolve(injected);
 		const { region } = config();
 		// A failed load is forgotten, so the next call tries again.
-		return (loaded ??= Promise.all([import("@aws-sdk/client-lambda-microvms"), import("@aws-sdk/client-s3")])
-			.then(([{ LambdaMicrovms }, { S3 }]) => ({ microvms: new LambdaMicrovms({ region }), s3: new S3({ region }) }))
+		return (loaded ??= Promise.all([import("@aws-sdk/client-lambda-microvms"), import("@aws-sdk/client-s3"), import("@aws-sdk/client-pricing")])
+			.then(([{ LambdaMicrovms }, { S3 }, { Pricing }]) => ({
+				microvms: new LambdaMicrovms({ region }),
+				s3: new S3({ region }),
+				pricing: new Pricing({ region: PRICING_REGION }),
+			}))
 			.catch((error) => {
 				loaded = undefined;
 				throw error;
@@ -187,6 +206,41 @@ export function createLambdaMicrovmAdapter({
 			arns.push(imageArn);
 		}
 		throw new Error(`no managed MicroVM base image matches ${BASE_IMAGE}; the service offers: ${arns.join(", ") || "none"}`);
+	};
+
+	/** The list price (USD) of a Price List API `group` of Lambda in the configured region. */
+	const listPrice = async (group: string) => {
+		const { region } = config();
+		const Filters = [
+			{ Type: "TERM_MATCH" as const, Field: "regionCode", Value: region },
+			{ Type: "TERM_MATCH" as const, Field: "group", Value: group },
+		];
+		let PriceList;
+		try {
+			({ PriceList } = await (await clients()).pricing.getProducts({ ServiceCode: "AWSLambda", Filters }));
+		} catch (error) {
+			if ((error as Error).name === "AccessDeniedException") {
+				throw new CostEstimateNotPermittedError("pricing:GetProducts", "the AWS credentials need the pricing:GetProducts permission (see the lambda-microvm-setup policy)");
+			}
+			throw error;
+		}
+		for (const item of (PriceList ?? []) as unknown as string[]) {
+			const { terms } = JSON.parse(String(item)) as { terms?: { OnDemand?: Record<string, { priceDimensions?: Record<string, { pricePerUnit?: { USD?: string } }> }> } };
+			for (const offer of Object.values(terms?.OnDemand ?? {})) {
+				for (const dimension of Object.values(offer.priceDimensions ?? {})) if (dimension.pricePerUnit?.USD) return Number(dimension.pricePerUnit.USD);
+			}
+		}
+		throw new Error(`the Price List API has no price for ${group} in ${region}`);
+	};
+	/** The architecture's list prices, fetched once (a failure is forgotten, so the next estimate asks again). */
+	let prices: Promise<number[]> | undefined;
+	const listPrices = () => {
+		const arm = config().architecture === "x86_64" ? "" : "-ARM";
+		const groups = [`vCPU-Second${arm}`, `Memory-GB-Second${arm}`, "Snapshot-Read-GB", "Snapshot-Write-GB"];
+		return (prices ??= Promise.all(groups.map((group) => listPrice(`AWS-Lambda-MicroVM-${group}`))).catch((error) => {
+			prices = undefined;
+			throw error;
+		}));
 	};
 
 	/** Endpoint and request headers of each MicroVM, with the time its auth token is renewed. */
@@ -375,6 +429,14 @@ export function createLambdaMicrovmAdapter({
 		async receive(id, source) {
 			const response = await request(id, `/receive?path=${encodeURIComponent(source)}`);
 			return Readable.fromWeb(response.body! as WebReadableStream);
+		},
+
+		async costEstimate(id) {
+			// Prices first: a missing permission is reported even while the MicroVM cannot be reached.
+			const [vcpuSecond, gbSecond, snapshotRead, snapshotWrite] = await listPrices();
+			// What the runner's hooks counted; a suspended MicroVM does not answer, and the last figure stays shown.
+			const { seconds, starts, suspends } = (await (await request(id, "/usage")).json()) as { seconds: number; starts: number; suspends: number };
+			return seconds * (BASELINE_VCPUS * vcpuSecond + BASELINE_GB * gbSecond) + SNAPSHOT_GB * (starts * snapshotRead + suspends * snapshotWrite);
 		},
 
 		async list() {
