@@ -5,8 +5,11 @@ import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs
 import { dirname, join } from "node:path";
 import { type GithubRepo, githubRepo, githubTokenFile } from "./github.ts";
 
-/** Permissions the token page is prefilled with (spike #3); metadata: read is implied. */
-const PERMISSIONS = { contents: "write", pull_requests: "write", issues: "write", actions: "write", workflows: "write", checks: "read" };
+/**
+ * Permissions the token page is prefilled with (spike #3); metadata: read is implied. No checks: fine-grained tokens
+ * cannot hold it, so `gh pr checks` reads check runs only on public repositories.
+ */
+const PERMISSIONS = { contents: "write", pull_requests: "write", issues: "write", actions: "write", workflows: "write" };
 
 /**
  * One request per permission that needs it and changes nothing: an invalid body, run 0 or a read. GitHub answers
@@ -21,8 +24,6 @@ const PROBES: { permission: keyof typeof PERMISSIONS; method: string; path: stri
 	{ permission: "pull_requests", method: "POST", path: "/pulls", body: {} },
 	{ permission: "issues", method: "POST", path: "/issues", body: {} },
 	{ permission: "actions", method: "POST", path: "/actions/runs/0/rerun" },
-	// `gh pr checks`; readable without it on a public repository, where the probe passes as well.
-	{ permission: "checks", method: "GET", path: "/commits/HEAD/check-runs" },
 ];
 
 /** The fine-grained token creation page, prefilled for `repo` (the repository itself cannot be preselected). */
