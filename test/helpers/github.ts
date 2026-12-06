@@ -15,12 +15,12 @@ export function initCheckout(cwd: string, origin = "https://github.com/acme/widg
 	git(cwd, "commit", "-qm", "init");
 }
 
-/** A pi-sbx config dir; it holds acme/widget's token file (owner-only) only when `token` is given. */
-export function githubConfigDir(token?: string): string {
+/** A pi-sbx config dir; it holds acme/<repo>'s token file (owner-only) only when `token` is given. */
+export function githubConfigDir(token?: string, repo = "widget"): string {
 	const configDir = tempDir("config");
 	if (token !== undefined) {
 		mkdirSync(join(configDir, "github", "acme"), { recursive: true, mode: 0o700 });
-		writeFileSync(join(configDir, "github", "acme", "widget"), `${token}\n`, { mode: 0o600 });
+		writeFileSync(join(configDir, "github", "acme", repo), `${token}\n`, { mode: 0o600 });
 	}
 	return configDir;
 }

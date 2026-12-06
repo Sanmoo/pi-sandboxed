@@ -67,12 +67,14 @@ export function githubEnv(cwd: string): Record<string, string> {
 	};
 }
 
-/** The credential's state, for the setup log. */
+/**
+ * The credential's state, for the setup log. A GitHub origin without a token throws: the session does not open
+ * rather than run an agent that cannot push or open PRs (ADR-0005).
+ */
 export function githubCredentialStatus(cwd: string): string {
 	const repo = cachedRepo(cwd);
 	if (!repo) return "origin is not on GitHub; no credential";
 	const name = `${repo.owner}/${repo.repo}`;
-	return readToken(repo)
-		? `token for ${name}`
-		: `no token for ${name}; git and gh run without credential (run \`pi-sbx github-setup\` to add one)`;
+	if (!readToken(repo)) throw new Error(`no GitHub token for ${name}; run \`pi-sbx github-setup\` in this checkout first`);
+	return `token for ${name}`;
 }

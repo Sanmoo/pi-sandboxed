@@ -6,14 +6,14 @@ import { after, test } from "node:test";
 import { createExtension } from "../../src/index.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
 import { git, makeRepo } from "../helpers/git-repo.ts";
+import { githubConfigDir, TOKEN } from "../helpers/github.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
-import { tempDir } from "../helpers/temp.ts";
 
 const docker = createTestDockerAdapter();
 after(() => docker.cleanup());
 
 test("docker: a new Sandbox gets the checkout, carry paths and the post-copy command", async () => {
-	const configDir = tempDir("config");
+	const configDir = githubConfigDir(TOKEN, "app");
 	writeFileSync(join(configDir, "config.json"), JSON.stringify({ carry: [".codegraph"], postCopy: "touch post-copy-ran" }));
 	const h = await startSeam1({
 		extensions: [createExtension({ docker: docker.adapter })],

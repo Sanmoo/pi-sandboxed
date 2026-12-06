@@ -4,6 +4,7 @@ import { after, test } from "node:test";
 import { createExtension } from "../../src/index.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
 import { git, makeRepo } from "../helpers/git-repo.ts";
+import { githubConfigDir, TOKEN } from "../helpers/github.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
 
 const docker = createTestDockerAdapter();
@@ -12,7 +13,7 @@ after(() => docker.cleanup());
 test("docker: a turn's commit lands in sbx/<session>/<branch>", async () => {
 	const h = await startSeam1({
 		extensions: [createExtension({ docker: docker.adapter })],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: "docker", PI_SBX_DEPTH: "1" },
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "docker", PI_SBX_CONFIG_DIR: githubConfigDir(TOKEN, "app"), PI_SBX_DEPTH: "1" },
 		prepare: makeRepo,
 	});
 	try {

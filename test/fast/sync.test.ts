@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { createExtension } from "../../src/index.ts";
 import { git, makeRepo } from "../helpers/git-repo.ts";
+import { githubConfigDir, TOKEN } from "../helpers/github.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 import { tempDir } from "../helpers/temp.ts";
@@ -33,7 +34,7 @@ test("each turn's new commits land in sbx/<session>/<branch>, incrementally, lea
 	};
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double" },
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: githubConfigDir(TOKEN, "app") },
 		prepare: makeRepo,
 	});
 	try {
@@ -78,7 +79,7 @@ test("a turn that pushes fetches the local origin; other turns do not", async ()
 	const remote = join(tempDir("remote"), "app.git");
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double" },
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: githubConfigDir(TOKEN, "app") },
 		prepare: (cwd) => {
 			makeRepo(cwd);
 			git(cwd, "clone", "-q", "--bare", cwd, remote);
@@ -103,7 +104,7 @@ async function syncThrough(tamper: (adapter: ReturnType<typeof createTempDirAdap
 	tamper(adapter);
 	const h = await startSeam1({
 		extensions: [createExtension({ double: adapter })],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double" },
+		env: { PI_SBX: "1", PI_SBX_ADAPTER: "double", PI_SBX_CONFIG_DIR: githubConfigDir(TOKEN, "app") },
 		prepare: makeRepo,
 	});
 	try {
