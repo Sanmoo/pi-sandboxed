@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { SandboxAdapter } from "./adapter.ts";
-import { readConfig } from "./config.ts";
+import { carryPostCopyError, readConfig } from "./config.ts";
 import type { SetupLog } from "./setup.ts";
 import { quote } from "./shell.ts";
 
@@ -28,10 +28,8 @@ export interface CheckoutSource {
  */
 export function checkoutSource(cwd: string, project: { carry?: string[]; postCopy?: string } = {}): CheckoutSource {
 	const { carry, postCopy } = readConfig();
-	if (carry !== undefined && !(Array.isArray(carry) && carry.every((p) => typeof p === "string"))) {
-		throw new Error("pi-sbx config: carry must be a list of paths");
-	}
-	if (postCopy !== undefined && typeof postCopy !== "string") throw new Error("pi-sbx config: postCopy must be a string");
+	const invalid = carryPostCopyError({ carry, postCopy });
+	if (invalid) throw new Error(`pi-sbx config: ${invalid}`);
 	const depth = process.env.PI_SBX_DEPTH ? Number(process.env.PI_SBX_DEPTH) : undefined;
 	return {
 		cwd,

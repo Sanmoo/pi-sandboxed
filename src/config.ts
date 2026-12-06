@@ -32,3 +32,10 @@ export function readConfig(): Config {
 		throw new Error(`Invalid pi-sbx config ${file}: ${(error as Error).message}`);
 	}
 }
+
+/** Why a config's `carry` or `postCopy` has the wrong type (user or project config), undefined when both are fine. */
+export function carryPostCopyError({ carry, postCopy }: { carry?: unknown; postCopy?: unknown }): string | undefined {
+	if (carry !== undefined && !(Array.isArray(carry) && carry.every((path) => typeof path === "string"))) return `"carry" must be a list of paths`;
+	if (postCopy !== undefined && typeof postCopy !== "string") return `"postCopy" must be a command string`;
+	return undefined;
+}

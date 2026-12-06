@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SandboxAdapter, SandboxEnvironment } from "./adapter.ts";
-import { readConfig } from "./config.ts";
+import { carryPostCopyError, readConfig } from "./config.ts";
 import { type EnvironmentSource, fallbackEnvironment, repositoryRoot } from "./environment.ts";
 
 export const DEFAULT_ADAPTER = "docker";
@@ -120,10 +120,8 @@ function readProjectConfig(file: string, adapterNames: string[]): ProjectConfig 
 	const invalid = (why: string) => new Error(`invalid project config ${file}: ${why}`);
 	if (!isObject(config)) throw invalid("expected a JSON object");
 	if (config.default !== undefined && typeof config.default !== "string") throw invalid(`"default" must be a profile name`);
-	if (config.carry !== undefined && !(Array.isArray(config.carry) && config.carry.every((path) => typeof path === "string"))) {
-		throw invalid(`"carry" must be a list of paths`);
-	}
-	if (config.postCopy !== undefined && typeof config.postCopy !== "string") throw invalid(`"postCopy" must be a command string`);
+	const carryPostCopy = carryPostCopyError(config);
+	if (carryPostCopy) throw invalid(carryPostCopy);
 	if (!isObject(config.profiles) || Object.keys(config.profiles).length === 0) throw invalid(`"profiles" must name at least one profile`);
 	for (const [name, profile] of Object.entries(config.profiles)) {
 		if (!isObject(profile) || typeof profile.adapter !== "string") throw invalid(`profile "${name}" needs an "adapter"`);
