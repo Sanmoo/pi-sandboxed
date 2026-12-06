@@ -16,16 +16,33 @@ npm install -g pi-sandboxed@<version>   # puts pi-sbx on your PATH
 ## Usage
 
 ```sh
-pi-sbx [--adapter docker|docker-dind|daytona] [--rebuild] [pi arguments...]
+pi-sbx [-P <profile> | --adapter docker|docker-dind|daytona] [--rebuild] [pi arguments...]
 ```
 
-`pi-sbx` starts `pi` with `PI_SBX=1`, the chosen adapter in `PI_SBX_ADAPTER`, and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, a prompt) goes to `pi` unchanged. Without `--adapter`, the adapter is `adapter` from `~/.config/pi-sbx/config.json` (`$XDG_CONFIG_HOME/pi-sbx`, or `$PI_SBX_CONFIG_DIR`), else `docker`.
+`pi-sbx` starts `pi` with `PI_SBX=1`, what you typed in `PI_SBX_PROFILE` (`-P`, `--profile x` or `--profile=x`) and `PI_SBX_ADAPTER` (`--adapter`), and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, `-p`, a prompt) goes to `pi` unchanged. `-P` and `--adapter` together are an error.
+
+### Sandbox profiles
+
+A repository declares its Sandbox profiles in `.pi-sbx/config.json` (strict JSON): each picks an adapter and, optionally, a Sandbox environment, a directory name under `.pi-sbx/`.
+
+```json
+{
+  "default": "local",
+  "profiles": {
+    "local": { "adapter": "docker", "environment": "lean" },
+    "dind": { "adapter": "docker-dind", "environment": "dockerd" },
+    "remote": { "adapter": "daytona", "environment": "dockerd" }
+  }
+}
+```
+
+`pi-sbx` opens the `default` profile (with a single profile, that one; several profiles need a `default`), and `pi-sbx -P <profile>` another. `--adapter <x>` alone opens the default profile's environment with adapter `x`. Without `.pi-sbx/config.json` the adapter is `adapter` from `~/.config/pi-sbx/config.json` (`$XDG_CONFIG_HOME/pi-sbx`, or `$PI_SBX_CONFIG_DIR`), else `docker`, unless `--adapter` names one. The status line shows the profile and adapter in use (`sbx · local · docker · running`). An invalid config (bad JSON, unknown adapter, missing `default` or profile, an environment without a Dockerfile) keeps the session from opening, with the cause and a non-zero exit.
 
 ### Sandbox environment
 
-The Sandbox image is built from the first of: the repository's `.pi-sbx/Dockerfile`; your default environment, the `<config dir>/environment/` directory (its `Dockerfile`; a notice says it is used); the minimal built-in one (`environment/`, or `environment-dockerd/` for adapters that need `dockerd`, so `docker-dind` works on first use). Only that directory is the build context, and the Dockerfile is built as-is. The image is reused until a file in the directory changes; `--rebuild` builds it again, pulling the base image. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
+The Sandbox image is built from the profile's environment, `.pi-sbx/<environment>/Dockerfile`; for a profile without `environment` (or without a project config), from the first of: your default environment, the `<config dir>/environment/` directory (its `Dockerfile`; a notice says it is used); the minimal built-in one (`environment/`, or `environment-dockerd/` for adapters that need `dockerd`, so `docker-dind` works on first use). Only that directory is the build context, and the Dockerfile is built as-is, so profiles naming the same environment share its image. The image is reused until a file in the directory changes; `--rebuild` builds the profile's image again, pulling the base image. A `.pi-sbx/Dockerfile` directly in `.pi-sbx/` (the old layout) is an error: move it to `.pi-sbx/<name>/` and declare a profile with `"environment": "<name>"`. A new Sandbox must provide `sh`, `bash`, `git`, `tar`, `find` and `grep` (plus `dockerd` for `docker-dind` and `daytona`), or the session does not open.
 
-Your other Pi extensions stay active on the host in sandbox mode, and some rewrite `bash` commands before they run (for example, `pi-rtk-optimizer` turns `git status` into `rtk git status`). The rewritten command runs in the Sandbox, so any binary an extension inserts must be in the Sandbox image: install it in the Sandbox environment's Dockerfile (`.pi-sbx/Dockerfile` or your default environment). A `bash` result that fails with `command not found` names the binary missing from the Sandbox and points there.
+Your other Pi extensions stay active on the host in sandbox mode, and some rewrite `bash` commands before they run (for example, `pi-rtk-optimizer` turns `git status` into `rtk git status`). The rewritten command runs in the Sandbox, so any binary an extension inserts must be in the Sandbox image: install it in the Sandbox environment's Dockerfile (`.pi-sbx/<environment>/Dockerfile` or your default environment). A `bash` result that fails with `command not found` names the binary missing from the Sandbox and points there.
 
 If setting up a new Sandbox fails (image build, Contract check, checkout copy), the failing step and its cause are shown, the session does not open and `pi-sbx` exits non-zero. A Sandbox that becomes unreachable later (stopped, crashed) leaves the session open, but its tools refuse to run until you reopen it.
 

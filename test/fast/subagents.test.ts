@@ -164,6 +164,6 @@ test("a session forked from another (parentSession is a file path) is a root and
 		},
 		ui: { setStatus: () => {} },
 	} as unknown as ExtensionContext;
-	await new SandboxConnection("double", { double: adapter }).start(ctx);
+	await new SandboxConnection({ adapter: "double" }, { double: adapter }).start(ctx);
 	assert.equal((await adapter.list()).length, 1);
 });

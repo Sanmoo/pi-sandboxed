@@ -7,6 +7,7 @@ import type { SandboxAdapter } from "./adapter.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
+import { type ProfileRequest, resolveProfile } from "./profile.ts";
 import { openSandbox, setupLog } from "./setup.ts";
 
 /** Where the checkout lives inside every Sandbox. */
@@ -16,13 +17,16 @@ export const STATUS_KEY = "pi-sbx";
 export type SandboxStatus = "starting" | "running" | "unreachable";
 
 export class SandboxUnreachableError extends Error {
-	constructor(adapterName: string, cause: unknown) {
+	constructor(adapterName: string | undefined, cause: unknown) {
 		const reason = cause instanceof Error ? cause.message : String(cause);
-		super(`Sandbox unreachable (adapter ${adapterName}): ${reason}. Nothing was run on the host.`, { cause });
+		super(`Sandbox unreachable (adapter ${adapterName ?? "unresolved"}): ${reason}. Nothing was run on the host.`, { cause });
 	}
 }
 
 interface SandboxHandle {
+	adapterName: string;
+	/** The Sandbox profile it was opened with; undefined for the implicit one and an ad hoc `--adapter`. */
+	profile?: string;
 	adapter: SandboxAdapter;
 	id: string;
 	/** Optional CLIs the Contract check found in the Sandbox (#13's context block reads them). */
@@ -45,7 +49,10 @@ export function parentSessionId(ctx: ExtensionContext): string | undefined {
 }
 
 export class SandboxConnection {
-	readonly adapterName: string;
+	/** Typed `--adapter` until the root resolves its profile (or a child finds the root's Sandbox). */
+	adapterName?: string;
+	private profile?: string;
+	private readonly request: ProfileRequest;
 	private readonly adapters: Record<string, SandboxAdapter>;
 	private readonly appendEntry?: ExtensionAPI["appendEntry"];
 	private sandbox?: SandboxHandle;
@@ -59,9 +66,10 @@ export class SandboxConnection {
 	/** Told to the agent once, before its next run. */
 	private notice?: string;
 
-	/** `appendEntry` records the root's Sandbox in its session, so a resume reattaches it. */
-	constructor(adapterName: string, adapters: Record<string, SandboxAdapter>, appendEntry?: ExtensionAPI["appendEntry"]) {
-		this.adapterName = adapterName;
+	/** `request` is what the user typed; `appendEntry` records the root's Sandbox in its session, so a resume reattaches it. */
+	constructor(request: ProfileRequest, adapters: Record<string, SandboxAdapter>, appendEntry?: ExtensionAPI["appendEntry"]) {
+		this.request = request;
+		this.adapterName = request.adapter;
 		this.adapters = adapters;
 		this.appendEntry = appendEntry;
 	}
@@ -82,6 +90,8 @@ export class SandboxConnection {
 			const parentId = parentSessionId(ctx);
 			this.owned = parentId === undefined;
 			this.sandbox = parentId === undefined ? await this.open(ctx) : this.parentSandbox(ctx, parentId);
+			this.adapterName = this.sandbox.adapterName;
+			this.profile = this.sandbox.profile;
 			if (this.owned) this.release = this.sandbox.adapter.keepAlive?.(this.sandbox.id, (message) => setupLog(ctx)(message, "warning"));
 			sessions.set(ctx.sessionManager.getSessionId(), this.sandbox);
 			this.setStatus(ctx, "running");
@@ -104,20 +114,24 @@ export class SandboxConnection {
 		ctx.shutdown();
 	}
 
-	/** Reattaches the Sandbox recorded in the session, or creates (and records) a new one. */
+	/** Resolves the session's profile, then reattaches the Sandbox recorded in the session or creates (and records) a new one. */
 	private async open(ctx: ExtensionContext): Promise<SandboxHandle> {
-		const adapter = this.adapters[this.adapterName];
-		if (!adapter) throw new Error(`unknown Sandbox adapter "${this.adapterName}"`);
+		const profile = resolveProfile(ctx.cwd, this.request, this.adapters);
+		const { adapterName, adapter } = profile;
+		this.adapterName = adapterName;
+		this.profile = profile.name;
+		this.setStatus(ctx, "starting");
 		const log = setupLog(ctx);
 		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
 		const record = sandboxRecord(ctx.sessionManager.getEntries());
-		if (record?.adapter === this.adapterName && (await reattach(adapter, record.sandboxId, log))) {
-			return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
+		const handle = { adapterName, profile: profile.name, adapter };
+		if (record?.adapter === adapterName && (await reattach(adapter, record.sandboxId, log))) {
+			return { ...handle, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 		}
-		const { id, optionalClis } = await openSandbox(adapter, log, ctx.cwd, checkoutSource(ctx.cwd));
+		const { id, optionalClis } = await openSandbox(profile, log, checkoutSource(ctx.cwd));
 		if (record) this.notice = lostStateNotice(record);
-		this.appendEntry?.(RECORD_TYPE, { adapter: this.adapterName, sandboxId: id, optionalClis } satisfies SandboxRecord);
-		return { adapter, id, optionalClis };
+		this.appendEntry?.(RECORD_TYPE, { adapter: adapterName, sandboxId: id, optionalClis } satisfies SandboxRecord);
+		return { ...handle, id, optionalClis };
 	}
 
 	/** A child never creates a Sandbox: it uses the root's (from this process, else from its session file) or none. */
@@ -129,7 +143,7 @@ export class SandboxConnection {
 		const record = childFile && sandboxRecordInFile(`${dirname(dirname(childFile))}.jsonl`, parentId);
 		const adapter = record ? this.adapters[record.adapter] : undefined;
 		if (!record || !adapter) throw new Error(`parent session ${parentId} has no Sandbox in this process or its session file`);
-		return { adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
+		return { adapterName: record.adapter, adapter, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 	}
 
 	/** The notice for the agent's next run, given once. */
@@ -185,6 +199,6 @@ export class SandboxConnection {
 	}
 
 	private setStatus(ctx: ExtensionContext, status: SandboxStatus) {
-		ctx.ui.setStatus(STATUS_KEY, `sbx · ${this.adapterName} · ${status}`);
+		ctx.ui.setStatus(STATUS_KEY, ["sbx", this.profile, this.adapterName, status].filter(Boolean).join(" · "));
 	}
 }

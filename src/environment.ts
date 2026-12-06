@@ -31,20 +31,17 @@ export function environmentKey(environment: SandboxEnvironment, adapterName: str
 export type EnvironmentSource = "project" | "user" | "built-in";
 
 /**
- * The Sandbox environment for a session in `cwd`: the repository's `.pi-sbx/` if it has a Dockerfile, else the
- * user's default (`<config dir>/environment/`), else the built-in one for the adapter's Contract extras
- * (`SandboxAdapter.contract`). Its directory is the whole build context.
+ * The Sandbox environment of a profile that names none: the user's default (`<config dir>/environment/`), else
+ * the built-in one for the adapter's Contract extras (`SandboxAdapter.contract`). Its directory is the whole build context.
  */
-export function findEnvironment(cwd: string, contract: readonly string[] = []): { environment: SandboxEnvironment; source: EnvironmentSource } {
-	const project = join(repositoryRoot(cwd), ".pi-sbx");
-	if (existsSync(join(project, "Dockerfile"))) return { environment: { dir: project }, source: "project" };
+export function fallbackEnvironment(contract: readonly string[] = []): { environment: SandboxEnvironment; source: EnvironmentSource } {
 	const user = join(configDir(), "environment");
 	if (existsSync(join(user, "Dockerfile"))) return { environment: { dir: user }, source: "user" };
 	return { environment: contract.includes("dockerd") ? BUILTIN_DOCKERD_ENVIRONMENT : BUILTIN_ENVIRONMENT, source: "built-in" };
 }
 
 /** The git work tree holding `cwd`, or `cwd` itself outside one. */
-function repositoryRoot(cwd: string): string {
+export function repositoryRoot(cwd: string): string {
 	try {
 		return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 	} catch {

@@ -9,7 +9,7 @@ export function configDir(): string {
 }
 
 export interface Config {
-	/** Default Sandbox adapter when `--adapter` is not given. */
+	/** Sandbox adapter when `--adapter` is not given, in a repository without `.pi-sbx/config.json`. */
 	adapter?: string;
 	/** Gitignored paths (relative to the repository root) copied into a new Sandbox anyway. */
 	carry?: string[];

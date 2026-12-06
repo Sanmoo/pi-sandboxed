@@ -1,0 +1,109 @@
+// Sandbox profiles: which adapter and Sandbox environment a root session opens, from what the user typed, the
+// project's `.pi-sbx/config.json` and the user config (ADR-0006).
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SandboxAdapter, SandboxEnvironment } from "./adapter.ts";
+import { readConfig } from "./config.ts";
+import { type EnvironmentSource, fallbackEnvironment, repositoryRoot } from "./environment.ts";
+
+export const DEFAULT_ADAPTER = "docker";
+
+/** What the user typed on `pi-sbx`: `-P`/`--profile` and `--adapter` (never both). */
+export interface ProfileRequest {
+	profile?: string;
+	adapter?: string;
+}
+
+export interface ProjectProfile {
+	adapter: string;
+	/** Directory name under `.pi-sbx/`; without it, the user's default environment or the built-in one. */
+	environment?: string;
+}
+
+/** The project's `.pi-sbx/config.json`. */
+export interface ProjectConfig {
+	/** Optional with a single profile. */
+	default?: string;
+	profiles: Record<string, ProjectProfile>;
+}
+
+export interface ResolvedProfile {
+	/** Undefined for the implicit profile (no project config) and an ad hoc `--adapter`. */
+	name?: string;
+	adapterName: string;
+	adapter: SandboxAdapter;
+	environment: SandboxEnvironment;
+	source: EnvironmentSource;
+}
+
+/** Resolves the session's profile; every invalid config or request throws an error naming the fix. */
+export function resolveProfile(cwd: string, request: ProfileRequest, adapters: Record<string, SandboxAdapter>): ResolvedProfile {
+	const dir = join(repositoryRoot(cwd), ".pi-sbx");
+	if (existsSync(join(dir, "Dockerfile"))) {
+		throw new Error(
+			`${join(dir, "Dockerfile")} is the old layout: move it, with the files it builds from, to .pi-sbx/<name>/ ` +
+				`and declare a profile in .pi-sbx/config.json, e.g. {"profiles": {"<name>": {"adapter": "docker", "environment": "<name>"}}}`,
+		);
+	}
+	const project = readProjectConfig(join(dir, "config.json"));
+	if (!project) {
+		if (request.profile !== undefined) throw new Error(`profile "${request.profile}" not found: ${join(dir, "config.json")} does not exist`);
+		const adapterName = request.adapter ?? readConfig().adapter ?? DEFAULT_ADAPTER;
+		return withEnvironment(undefined, adapterName, adapters, dir, undefined);
+	}
+	const names = Object.keys(project.profiles);
+	if (project.default !== undefined && !names.includes(project.default)) {
+		throw new Error(`default profile "${project.default}" is not in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
+	}
+	const name = request.profile ?? project.default ?? (names.length === 1 ? names[0] : undefined);
+	if (name === undefined) {
+		throw new Error(`.pi-sbx/config.json has several profiles (${names.join(", ")}) and no "default": set one, or choose with -P <profile>`);
+	}
+	const profile = project.profiles[name];
+	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
+	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile.
+	if (request.adapter !== undefined) return withEnvironment(undefined, request.adapter, adapters, dir, profile.environment);
+	return withEnvironment(name, profile.adapter, adapters, dir, profile.environment);
+}
+
+function withEnvironment(
+	name: string | undefined,
+	adapterName: string,
+	adapters: Record<string, SandboxAdapter>,
+	dir: string,
+	environment: string | undefined,
+): ResolvedProfile {
+	const adapter = adapters[adapterName];
+	if (!adapter) throw new Error(`unknown Sandbox adapter "${adapterName}"; expected one of: ${Object.keys(adapters).join(", ")}`);
+	if (environment === undefined) return { name, adapterName, adapter, ...fallbackEnvironment(adapter.contract) };
+	const environmentDir = join(dir, environment);
+	if (!existsSync(join(environmentDir, "Dockerfile"))) {
+		throw new Error(`Sandbox environment "${environment}" has no Dockerfile: create ${join(environmentDir, "Dockerfile")}`);
+	}
+	return { name, adapterName, adapter, environment: { dir: environmentDir }, source: "project" };
+}
+
+/** The project config in `file`, undefined when there is none; a malformed one throws. */
+function readProjectConfig(file: string): ProjectConfig | undefined {
+	if (!existsSync(file)) return undefined;
+	let config: unknown;
+	try {
+		config = JSON.parse(readFileSync(file, "utf8"));
+	} catch (error) {
+		throw new Error(`invalid project config ${file}: ${(error as Error).message}`);
+	}
+	const invalid = (why: string) => new Error(`invalid project config ${file}: ${why}`);
+	if (!isObject(config)) throw invalid("expected a JSON object");
+	if (config.default !== undefined && typeof config.default !== "string") throw invalid(`"default" must be a profile name`);
+	if (!isObject(config.profiles) || Object.keys(config.profiles).length === 0) throw invalid(`"profiles" must name at least one profile`);
+	for (const [name, profile] of Object.entries(config.profiles)) {
+		if (!isObject(profile) || typeof profile.adapter !== "string") throw invalid(`profile "${name}" needs an "adapter"`);
+		// A plain directory name keeps every environment inside `.pi-sbx/`.
+		if (profile.environment !== undefined && (typeof profile.environment !== "string" || !/^(?!\.\.?$)[^/\\]+$/.test(profile.environment))) {
+			throw invalid(`profile "${name}": "environment" must be the name of a directory in .pi-sbx/`);
+		}
+	}
+	return config as unknown as ProjectConfig;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

@@ -2,7 +2,7 @@
 // Every Sandbox adapter (docker, docker-dind, daytona, the test double) implements exactly this.
 import type { Readable } from "node:stream";
 
-/** Directory a Sandbox image is built from: `.pi-sbx/`, the user's default, or the built-in one. */
+/** Directory a Sandbox image is built from: a project's `.pi-sbx/<environment>/`, the user's default, or the built-in one. */
 export interface SandboxEnvironment {
 	dir: string;
 }

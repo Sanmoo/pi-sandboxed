@@ -5,7 +5,6 @@ import { constants, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDaytonaAdapter } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
-import { readConfig } from "./config.ts";
 import { githubSetup } from "./github-setup.ts";
 import { prune } from "./lifecycle.ts";
 
@@ -27,16 +26,19 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 };
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
-const valueFlags = ["--adapter", "--depth"];
+const valueFlags = ["--adapter", "--depth", "--profile"];
+/** Short forms of pi-sbx's own flags (only `-P x`, without `=`); `-p` stays pi's `--print`. */
+const aliases: Record<string, string> = { "-P": "--profile" };
 /** pi-sbx's own flags without a value (set to "1" in `flags`). */
 const booleanFlags = ["--rebuild"];
 
-/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`, `--rebuild`) from the arguments passed to `pi` unchanged. */
+/** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`, `-P x`, `--rebuild`) from the arguments passed to `pi` unchanged. */
 function parseArgs(args: string[]): { flags: Record<string, string>; rest: string[] } {
 	const flags: Record<string, string> = {};
 	const rest: string[] = [];
 	for (let i = 0; i < args.length; i++) {
-		const [name, inline] = args[i].split(/=(.*)/s);
+		const [typed, inline] = args[i].split(/=(.*)/s);
+		const name = aliases[args[i]] ?? typed;
 		if (booleanFlags.includes(args[i])) flags[args[i]] = "1";
 		else if (!valueFlags.includes(name)) rest.push(args[i]);
 		else if (inline !== undefined) flags[name] = inline;
@@ -51,8 +53,11 @@ export async function main(args: string[]): Promise<number> {
 	if (subcommand) return subcommand(args.slice(1));
 
 	const { flags, rest } = parseArgs(args);
-	const adapter = flags["--adapter"] ?? readConfig().adapter ?? "docker";
-	if (!ADAPTER_NAMES.includes(adapter)) {
+	const adapter = flags["--adapter"];
+	if (adapter !== undefined && flags["--profile"] !== undefined) {
+		throw new Error("--profile and --adapter cannot be given together: --adapter alone uses the default profile's environment");
+	}
+	if (adapter !== undefined && !ADAPTER_NAMES.includes(adapter)) {
 		throw new Error(`Unknown adapter "${adapter}"; expected one of: ${ADAPTER_NAMES.join(", ")}`);
 	}
 	const depth = flags["--depth"];
@@ -62,7 +67,9 @@ export async function main(args: string[]): Promise<number> {
 	const env = {
 		...process.env,
 		PI_SBX: "1",
-		PI_SBX_ADAPTER: adapter,
+		// What was typed; the extension resolves the Sandbox profile and adapter from them and the project config.
+		...(adapter && { PI_SBX_ADAPTER: adapter }),
+		...(flags["--profile"] && { PI_SBX_PROFILE: flags["--profile"] }),
 		// The extension, not the launcher, builds the image.
 		PI_SBX_REBUILD: flags["--rebuild"],
 		// Copied history depth (#9); the extension reads it when it creates a Sandbox.

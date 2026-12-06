@@ -10,7 +10,7 @@ import { createTestDockerAdapter } from "../helpers/docker.ts";
 const docker = createTestDockerAdapter();
 after(() => docker.cleanup());
 
-/** Opens a session whose cwd holds `files`; the run id keeps every Environment key fresh. */
+/** Opens a session whose cwd holds `files` and a single profile building `.pi-sbx/env/`; the run id keeps every Environment key fresh. */
 async function withProject(
 	files: Record<string, string>,
 	body: (h: Seam1) => Promise<void>,
@@ -18,8 +18,8 @@ async function withProject(
 ) {
 	const h = await startSeam1({
 		extensions: [createExtension({ docker: adapter })],
-		env: { PI_SBX: "1", PI_SBX_ADAPTER: "docker", ...env },
-		files: { ".pi-sbx/run-id": runId, ...files },
+		env: { PI_SBX: "1", ...env },
+		files: { ".pi-sbx/config.json": JSON.stringify({ profiles: { env: { adapter: "docker", environment: "env" } } }), ".pi-sbx/env/run-id": runId, ...files },
 	});
 	try {
 		await body(h);
@@ -33,10 +33,10 @@ const runId = randomUUID();
 const CONTRACT_IMAGE = "FROM alpine:3.22\nRUN apk add --no-cache bash git\n";
 const log = (h: Seam1) => h.ui.notifications.map((n) => n.message).join("\n");
 
-test("docker: .pi-sbx/ is built as the build context, and only it", async () => {
+test("docker: the profile's .pi-sbx/<environment>/ is built as the build context, and only it", async () => {
 	const files = {
-		".pi-sbx/Dockerfile": `${CONTRACT_IMAGE}COPY . /context/\n`,
-		".pi-sbx/tool.sh": "echo from-project",
+		".pi-sbx/env/Dockerfile": `${CONTRACT_IMAGE}COPY . /context/\n`,
+		".pi-sbx/env/tool.sh": "echo from-project",
 		"secret.txt": "host secret",
 	};
 	await withProject(files, async (h) => {
@@ -49,7 +49,7 @@ test("docker: .pi-sbx/ is built as the build context, and only it", async () => 
 });
 
 test("docker: PI_SBX_REBUILD=1 builds the same environment again", async () => {
-	const files = { ".pi-sbx/Dockerfile": `${CONTRACT_IMAGE}RUN cat /proc/sys/kernel/random/uuid > /built-at\n` };
+	const files = { ".pi-sbx/env/Dockerfile": `${CONTRACT_IMAGE}RUN cat /proc/sys/kernel/random/uuid > /built-at\n` };
 	const builtAt = async (env?: Record<string, string>) => {
 		let out = "";
 		await withProject(files, async (h) => void (out = (await h.callTool("bash", { command: "cat /built-at" })).text), { env });
@@ -62,7 +62,7 @@ test("docker: PI_SBX_REBUILD=1 builds the same environment again", async () => {
 
 test("docker: an environment missing Contract tools refuses to open, listing them all", async () => {
 	const dind = { ...docker.adapter, contract: ["dockerd"] };
-	const files = { ".pi-sbx/Dockerfile": "FROM alpine:3.22\nRUN apk add --no-cache bash\n" };
+	const files = { ".pi-sbx/env/Dockerfile": "FROM alpine:3.22\nRUN apk add --no-cache bash\n" };
 	await withProject(
 		files,
 		async (h) => {
@@ -74,13 +74,13 @@ test("docker: an environment missing Contract tools refuses to open, listing the
 		{ adapter: dind },
 	);
 
-	await withProject({ ".pi-sbx/Dockerfile": "FROM alpine:3.22\n" }, async (h) => {
+	await withProject({ ".pi-sbx/env/Dockerfile": "FROM alpine:3.22\n" }, async (h) => {
 		assert.match(log(h), /contract: failed: .*missing: sh or bash/m);
 	});
 });
 
 test("docker: a failed build shows the failing step's output, and the next session builds again", async () => {
-	const files = { ".pi-sbx/Dockerfile": `${CONTRACT_IMAGE}RUN echo "broken ${runId}" && exit 3\n` };
+	const files = { ".pi-sbx/env/Dockerfile": `${CONTRACT_IMAGE}RUN echo "broken ${runId}" && exit 3\n` };
 	for (let attempt = 0; attempt < 2; attempt++) {
 		await withProject(files, async (h) => {
 			assert.match(log(h), new RegExp(`image: failed: [^]*broken ${runId}`));
