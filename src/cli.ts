@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createDaytonaAdapter } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { readConfig } from "./config.ts";
+import { githubSetup } from "./github-setup.ts";
 import { prune } from "./lifecycle.ts";
 
 export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona"];
@@ -18,6 +19,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 		const failures = await prune(adapters, (line) => console.log(line));
 		return failures ? 1 : 0;
 	},
+	"github-setup": githubSetup,
 };
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
