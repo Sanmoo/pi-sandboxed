@@ -74,8 +74,10 @@ export async function startSeam1({ extensions, installed, env = {}, ui = true, p
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: installed }));
 		process.chdir(cwd); // pi-subagents gives children process.cwd()
 	}
+	// A temp HOME keeps the user's own skills (~/.agents/skills) out of the session.
+	mkdirSync(join(root, "home"), { recursive: true });
 	const savedEnv = new Map<string, string | undefined>();
-	for (const [k, v] of Object.entries({ PI_CODING_AGENT_DIR: agentDir, PI_SBX_CONFIG_DIR: join(root, "config"), PI_OFFLINE: "1", ...env })) {
+	for (const [k, v] of Object.entries({ PI_CODING_AGENT_DIR: agentDir, PI_SBX_CONFIG_DIR: join(root, "config"), PI_OFFLINE: "1", HOME: join(root, "home"), ...env })) {
 		savedEnv.set(k, process.env[k]);
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
