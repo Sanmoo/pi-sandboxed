@@ -159,12 +159,14 @@ test("a subagent that cannot resolve the parent's Sandbox refuses to run and nev
 
 test("a session forked from another (parentSession is a file path) is a root and gets its own Sandbox", async () => {
 	const adapter = createTempDirAdapter();
+	process.env.PI_SBX_CONFIG_DIR = tempDir("config"); // the root registers its Sandbox there
 	const ctx = {
 		// Outside this repository, whose own .pi-sbx/config.json names adapters the test does not provide.
 		cwd: tempDir("forked"),
 		sessionManager: {
 			getHeader: () => ({ parentSession: "/sessions/previous.jsonl" }),
 			getSessionId: () => "forked",
+			getSessionFile: () => undefined,
 			getEntries: () => [],
 		},
 		ui: { setStatus: () => {} },

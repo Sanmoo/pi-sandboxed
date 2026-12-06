@@ -161,19 +161,30 @@ test("pi-sbx runs from an installed package, under node_modules", () => {
 	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "daytona");
 });
 
-test("pi-sbx prune removes only the stopped Sandboxes the extension created, of docker and docker-dind, without starting pi", () => {
+test("pi-sbx prune --all --yes removes only the stopped Sandboxes the extension created, of docker and docker-dind, without starting pi", () => {
 	// Fake docker: `ps` lists the labelled containers; every call is appended to calls.log.
 	const docker = `const fs = require("node:fs"), args = process.argv.slice(2);
 fs.appendFileSync(require("node:path").join(process.env.HOME, "calls.log"), JSON.stringify(args) + "\\n");
 if (args[0] === "ps" && args.includes("label=pi-sandboxed.adapter=docker")) process.stdout.write("aaa running\\nbbb exited\\nccc created\\n");
 if (args[0] === "ps" && args.includes("label=pi-sandboxed.adapter=docker-dind")) process.stdout.write("ddd exited\\n");`;
-	const r = runPiSbx(["prune"], { docker });
+	const unconfirmed = runPiSbx(["prune", "--all"], { docker });
+	assert.equal(unconfirmed.status, 1, "without a terminal or --yes");
+	assert.match(unconfirmed.stdout, /docker bbb · unknown owner/);
+	assert.equal(readFileSync(join(unconfirmed.home, "calls.log"), "utf8").includes('"rm"'), false, "nothing removed");
+	const r = runPiSbx(["prune", "--all", "--yes"], { docker });
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(r.pi, undefined);
 	const calls = readFileSync(join(r.home, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
 	const removed = calls.filter((c) => c[0] === "rm").map((c) => c.at(-1));
 	assert.deepEqual(removed, ["bbb", "ccc", "ddd"]);
-	assert.match(r.stdout, /docker: removed bbb\ndocker: removed ccc\ndocker-dind: removed ddd/);
+	assert.match(r.stdout, /docker: bbb: removed\ndocker: ccc: removed\ndocker-dind: ddd: removed/);
+});
+
+test("pi-sbx prune refuses an unknown option, and --all together with ids", () => {
+	assert.match(runPiSbx(["prune", "--force"]).stderr, /unknown option --force/);
+	const r = runPiSbx(["prune", "--all", "abc"]);
+	assert.equal(r.status, 1);
+	assert.match(r.stderr, /either --all or Sandbox ids/);
 });
 
 test("pi-sbx prune skips an adapter that is not available", () => {

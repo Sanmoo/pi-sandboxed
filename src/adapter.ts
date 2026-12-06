@@ -35,6 +35,9 @@ export class CostEstimateNotPermittedError extends Error {
 	}
 }
 
+/** A Cost estimate as shown to the user. */
+export const formatCost = (usd: number) => (usd < 0.01 ? "<$0.01" : `~$${usd.toFixed(2)}`);
+
 export interface SandboxAdapter {
 	readonly name: string;
 	/** Tools this adapter needs in every Sandbox on top of the base Contract (e.g. `dockerd`). */

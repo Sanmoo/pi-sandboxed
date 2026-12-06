@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { getDocsPath } from "@earendil-works/pi-coding-agent";
 import { createExtension } from "../../src/index.ts";
-import { prune } from "../../src/lifecycle.ts";
+import { prune } from "../../src/prune.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTestDockerAdapter } from "../helpers/docker.ts";
 import { skillsHome, writeSkill } from "../helpers/skills.ts";
+import { tempDir } from "../helpers/temp.ts";
 
 const docker = createTestDockerAdapter();
 after(() => docker.cleanup());
@@ -118,8 +119,9 @@ test("docker: prune removes stopped containers and keeps running ones", async ()
 	await docker.adapter.stop(stopped);
 	try {
 		const lines: string[] = [];
-		assert.equal(await prune({ docker: docker.adapter }, (line) => lines.push(line)), 0);
-		assert.deepEqual(lines, [`docker: removed ${stopped}`]);
+		process.env.PI_SBX_CONFIG_DIR = tempDir("config");
+		assert.equal(await prune({ docker: docker.adapter }, { all: true, yes: true }, (line) => lines.push(line)), 0);
+		assert.deepEqual(lines.slice(-1), [`docker: ${stopped}: removed`]);
 		assert.deepEqual(await docker.adapter.list(), [{ id: running, state: "running" }]);
 	} finally {
 		await docker.adapter.destroy(running);

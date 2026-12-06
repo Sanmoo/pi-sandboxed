@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { type FauxResponseStep, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createExtension } from "../../src/index.ts";
+import { prune } from "../../src/prune.ts";
 import { STATUS_KEY } from "../../src/sandbox.ts";
 import { installDouble, installedDoublePath } from "../helpers/installed-double.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
@@ -223,4 +224,17 @@ test("a background subagent's run keeps the Sandbox running while the root is id
 	} finally {
 		await h.dispose();
 	}
+});
+
+test("a Sandbox stopped by an Idle stop while its pi is open survives prune --all --yes and prune <id>", async () => {
+	const adapter = counting();
+	await session(adapter, async (h) => {
+		await idleStopped(h, adapter);
+		const lines: string[] = [];
+		assert.equal(await prune({ double: adapter }, { all: true, yes: true }, (line) => lines.push(line)), 0);
+		assert.deepEqual(lines, ["Nothing to remove."]);
+		assert.equal(await prune({ double: adapter }, { ids: ["sbx-1"], yes: true }, (line) => lines.push(line)), 1);
+		assert.match(lines.at(-1)!, /sbx-1: in use by session .* \(pi PID \d+\), not removed/);
+		assert.equal(await state(adapter), "stopped", "still there");
+	});
 });

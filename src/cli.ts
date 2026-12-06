@@ -3,13 +3,14 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { createDaytonaAdapter, daytonaApiKey } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { createLambdaMicrovmAdapter } from "./adapters/lambda-microvm.ts";
 import { readConfig } from "./config.ts";
 import { githubSetup } from "./github-setup.ts";
 import { lambdaMicrovmSetup } from "./lambda-microvm-setup.ts";
-import { prune } from "./lifecycle.ts";
+import { prune } from "./prune.ts";
 
 export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microvm"];
 
@@ -17,19 +18,36 @@ export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microv
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key,
 	// lambda-microvm without its config.
-	prune: async () => {
+	prune: async (args) => {
+		const unknown = args.find((a) => a.startsWith("-") && a !== "--all" && a !== "--yes");
+		if (unknown) throw new Error(`prune: unknown option ${unknown}; usage: pi-sbx prune [--all] [--yes] [<id>...]`);
+		const ids = args.filter((a) => !a.startsWith("-"));
+		if (ids.length && args.includes("--all")) throw new Error("prune: give either --all or Sandbox ids, not both");
 		const adapters = {
 			docker: createDockerAdapter(),
 			"docker-dind": createDockerDindAdapter(),
 			...(daytonaApiKey() && { daytona: createDaytonaAdapter() }),
 			...(readConfig().lambdaMicrovm && { "lambda-microvm": createLambdaMicrovmAdapter() }),
 		};
-		const failures = await prune(adapters, (line) => console.log(line));
-		return failures ? 1 : 0;
+		const tty = process.stdin.isTTY && process.stdout.isTTY;
+		return prune(
+			adapters,
+			{ all: args.includes("--all"), yes: args.includes("--yes"), ids, confirm: tty ? confirm : undefined },
+			(line) => console.log(line),
+		);
 	},
 	"github-setup": githubSetup,
 	"lambda-microvm-setup": lambdaMicrovmSetup,
 };
+
+async function confirm(question: string): Promise<boolean> {
+	const rl = createInterface({ input: process.stdin, output: process.stdout });
+	try {
+		return /^y(es)?$/i.test((await rl.question(question)).trim());
+	} finally {
+		rl.close();
+	}
+}
 
 /** pi-sbx's own flags that take a value; they are removed from the arguments given to `pi`. */
 const valueFlags = ["--adapter", "--depth", "--profile"];

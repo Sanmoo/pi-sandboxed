@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { createExtension } from "../../src/index.ts";
-import { prune, sandboxRecord } from "../../src/lifecycle.ts";
+import { sandboxRecord } from "../../src/lifecycle.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter, type TempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 
@@ -136,20 +136,4 @@ test("an ordinary session opened without PI_SBX stays untouched", async () => {
 		assert.equal(r.isError, false);
 		assert.equal(readFileSync(join(h.cwd, "marker"), "utf8"), "host\n");
 	});
-});
-
-test("prune removes only stopped Sandboxes, and skips adapters that are not available", async () => {
-	const adapter = createTempDirAdapter();
-	for (let i = 0; i < 3; i++) await adapter.create("img");
-	await adapter.stop("sbx-1");
-	await adapter.stop("sbx-3");
-	const broken = createTempDirAdapter("broken");
-	broken.list = async () => {
-		throw new Error("daemon not running");
-	};
-	const lines: string[] = [];
-	const failures = await prune({ double: adapter, broken }, (line) => lines.push(line));
-	assert.equal(failures, 0);
-	assert.deepEqual(await adapter.list(), [{ id: "sbx-2", state: "running" }]);
-	assert.deepEqual(lines, ["double: removed sbx-1", "double: removed sbx-3", "broken: skipped (daemon not running)"]);
 });

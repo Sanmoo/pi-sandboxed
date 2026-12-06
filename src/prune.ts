@@ -1,0 +1,173 @@
+// `pi-sbx prune`: removes Orphaned Sandboxes (with `--all`, Resumable and unknown-owner ones too, or exactly the
+// ids given), never one in use. Which is which comes from the ownership registry (ADR-0010).
+import { formatCost, type SandboxAdapter, type SandboxInfo } from "./adapter.ts";
+import { sandboxRecordInFile } from "./lifecycle.ts";
+import { deleteEntry, pidAlive, readEntries, readEntry, type RegistryEntry } from "./registry.ts";
+
+export type SandboxClass = "in use" | "Orphaned" | "Resumable" | "unknown owner";
+
+export interface Classification {
+	class: SandboxClass;
+	/** Who holds a Sandbox in use. */
+	holder?: string;
+}
+
+/** The class of Sandbox `info` of adapter `adapter`, from its registry entry (undefined: none). */
+export function classify(adapter: string, info: SandboxInfo, entry: RegistryEntry | undefined): Classification {
+	if (entry && pidAlive(entry.pid)) {
+		return { class: "in use", holder: `session ${entry.sessions.at(-1)?.id ?? "?"} (pi PID ${entry.pid})` };
+	}
+	if (info.state === "running") return { class: "in use", holder: "running" };
+	if (!entry) return { class: "unknown owner" };
+	const reattached = entry.sessions.some((s) => {
+		let record;
+		try {
+			record = s.file ? sandboxRecordInFile(s.file, s.id) : undefined;
+		} catch {
+			// A session file that cannot be read might still reattach it: keep the Sandbox.
+			return true;
+		}
+		return record?.adapter === adapter && record.sandboxId === info.id;
+	});
+	return { class: reattached ? "Resumable" : "Orphaned" };
+}
+
+export interface PruneOptions {
+	/** Also Resumable and unknown-owner Sandboxes. */
+	all?: boolean;
+	/** Exactly these Sandboxes. */
+	ids?: string[];
+	/** Destroy without asking. */
+	yes?: boolean;
+	/** Asks a yes/no question; undefined without a terminal. */
+	confirm?: (question: string) => Promise<boolean>;
+}
+
+interface Candidate extends Classification {
+	adapter: string;
+	id: string;
+	entry?: RegistryEntry;
+	cost?: number;
+}
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Lists, confirms and destroys; resolves to the exit code. An adapter that cannot list is skipped. */
+export async function prune(adapters: Record<string, SandboxAdapter>, options: PruneOptions, log: (line: string) => void): Promise<number> {
+	const listed = new Map<string, SandboxInfo[]>();
+	const listedAt = new Date().toISOString();
+	for (const [name, adapter] of Object.entries(adapters)) {
+		try {
+			listed.set(name, await adapter.list());
+		} catch (error) {
+			log(`${name}: skipped (${message(error)})`);
+		}
+	}
+	const entries = readEntries();
+	const all: Candidate[] = [...listed].flatMap(([adapter, infos]) =>
+		infos.map((info) => {
+			const entry = entries.find((e) => e.adapter === adapter && e.sandboxId === info.id);
+			return { adapter, id: info.id, entry, ...classify(adapter, info, entry) };
+		}),
+	);
+	try {
+		let candidates: Candidate[];
+		if (options.ids?.length) {
+			const errors = options.ids.flatMap((id) => {
+				const found = all.filter((s) => s.id === id);
+				if (found.length === 0) return [`${id}: no such Sandbox on the adapters listed`];
+				return found.filter((s) => s.class === "in use").map((s) => `${id}: in use by ${s.holder}, not removed`);
+			});
+			if (errors.length) {
+				for (const error of errors) log(error);
+				return 1;
+			}
+			candidates = all.filter((s) => options.ids!.includes(s.id));
+		} else {
+			const wanted: SandboxClass[] = options.all ? ["Orphaned", "Resumable", "unknown owner"] : ["Orphaned"];
+			candidates = all.filter((s) => wanted.includes(s.class));
+		}
+		if (candidates.length === 0) {
+			log("Nothing to remove.");
+			return 0;
+		}
+		await Promise.all(
+			candidates.map(async (c) => {
+				try {
+					c.cost = await adapters[c.adapter].costEstimate?.(c.id);
+				} catch {
+					// A failing lookup only leaves the figure out.
+				}
+			}),
+		);
+		showList(candidates, log);
+		if (!options.yes) {
+			if (!options.confirm) {
+				log("No terminal to confirm: nothing removed. Run again with --yes to remove them.");
+				return 1;
+			}
+			const n = candidates.length;
+			if (!(await options.confirm(`Remove ${n === 1 ? "this Sandbox" : `these ${n} Sandboxes`}? [y/N] `))) {
+				log("Nothing removed.");
+				return 0;
+			}
+		}
+		let failures = 0;
+		for (const c of candidates) failures += await destroy(adapters[c.adapter], c, log);
+		return failures ? 1 : 0;
+	} finally {
+		// Entries of Sandboxes their adapter no longer lists, even when nothing was removed. Read again: one held or
+		// written since the listing may be a Sandbox the listing missed (a new one, an eventually consistent search).
+		for (const { adapter, sandboxId } of entries) {
+			const infos = listed.get(adapter);
+			const e = readEntry(adapter, sandboxId);
+			if (infos && e && !infos.some((s) => s.id === sandboxId) && !pidAlive(e.pid) && e.lastUse < listedAt) deleteEntry(adapter, sandboxId);
+		}
+	}
+}
+
+/** Destroys `c` unless it is now in use (registry and state read again); resolves to its failure count. */
+async function destroy(adapter: SandboxAdapter, c: Candidate, log: (line: string) => void): Promise<number> {
+	const name = `${c.adapter}: ${c.id}`;
+	try {
+		const info = (await adapter.list()).find((s) => s.id === c.id);
+		if (!info) {
+			deleteEntry(c.adapter, c.id);
+			log(`${name}: already gone`);
+			return 0;
+		}
+		const now = classify(c.adapter, info, readEntry(c.adapter, c.id));
+		if (now.class === "in use") {
+			log(`${name}: skipped, now in use by ${now.holder}`);
+			return 0;
+		}
+		// shortcut: a session reattaching right now registers only once reattached, so it can lose the Sandbox in this
+		// window (and then creates a new one); add a lock to the registry if that happens in practice.
+		await adapter.destroy(c.id);
+		deleteEntry(c.adapter, c.id);
+		log(`${name}: removed`);
+		return 0;
+	} catch (error) {
+		log(`${name}: failed to remove: ${message(error)}`);
+		return 1;
+	}
+}
+
+function showList(candidates: Candidate[], log: (line: string) => void) {
+	const repositories = [...new Set(candidates.map((c) => c.entry?.repository))];
+	for (const repository of repositories) {
+		log(repository ?? "(repository unknown)");
+		for (const c of candidates.filter((c) => c.entry?.repository === repository)) {
+			const e = c.entry;
+			const parts = [
+				`${c.adapter} ${c.id}`,
+				c.class,
+				e?.sessions.length ? `session ${e.sessions.map((s) => s.id).join(", ")}` : undefined,
+				e ? `last use ${new Date(e.lastUse).toLocaleString()}` : undefined,
+				c.cost === undefined ? undefined : formatCost(c.cost),
+				e?.uncommitted ? "uncommitted changes at the last turn" : undefined,
+			];
+			log(`  ${parts.filter(Boolean).join(" · ")}`);
+		}
+	}
+}
