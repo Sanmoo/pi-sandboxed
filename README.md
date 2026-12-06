@@ -16,10 +16,10 @@ npm install -g pi-sandboxed@<version>   # puts pi-sbx on your PATH
 ## Usage
 
 ```sh
-pi-sbx [-P <profile> | --adapter docker|docker-dind|daytona] [--rebuild] [pi arguments...]
+pi-sbx [-P <profile> | --adapter docker|docker-dind|daytona] [--recreate] [--rebuild] [pi arguments...]
 ```
 
-`pi-sbx` starts `pi` with `PI_SBX=1`, what you typed in `PI_SBX_PROFILE` (`-P`, `--profile x` or `--profile=x`) and `PI_SBX_ADAPTER` (`--adapter`), and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, `-p`, a prompt) goes to `pi` unchanged. `-P` and `--adapter` together are an error.
+`pi-sbx` starts `pi` with `PI_SBX=1`, what you typed in `PI_SBX_PROFILE` (`-P`, `--profile x` or `--profile=x`) `PI_SBX_ADAPTER` (`--adapter`) and `PI_SBX_RECREATE` (`--recreate`), and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, `-p`, a prompt) goes to `pi` unchanged. `-P` and `--adapter` together are an error.
 
 ### Sandbox profiles
 
@@ -37,6 +37,8 @@ A repository declares its Sandbox profiles in `.pi-sbx/config.json` (strict JSON
 ```
 
 `pi-sbx` opens the `default` profile (with a single profile, that one; several profiles need a `default`), and `pi-sbx -P <profile>` another. `--adapter <x>` alone opens the default profile's environment with adapter `x`. Without `.pi-sbx/config.json` the adapter is `adapter` from `~/.config/pi-sbx/config.json` (`$XDG_CONFIG_HOME/pi-sbx`, or `$PI_SBX_CONFIG_DIR`), else `docker`, unless `--adapter` names one. The status line shows the profile and adapter in use (`sbx · local · docker · running`). An invalid config (bad JSON, unknown adapter, missing `default` or profile, an environment without a Dockerfile) keeps the session from opening, with the cause and a non-zero exit.
+
+A resumed session (`-c`, `--session`, `--resume`) reopens the Sandbox of the profile it was created with, even if the project's `default` changed since; editing that profile's environment does not replace it. Typing the same `-P` (or `--adapter`) again also reattaches it, but a different one (another profile, even on the same adapter, or another adapter) keeps the session from opening: add `--recreate` to replace the session's Sandbox with a new one of the profile you chose. The agent is told the old Sandbox's state was lost, and the old Sandbox is left stopped for `pi-sbx prune`. If the recorded profile is no longer in `.pi-sbx/config.json`, the session does not open either; choose another with `-P <profile> --recreate`. A recorded Sandbox that no longer exists is replaced without `--recreate`. Sessions recorded before profiles existed reattach by their recorded adapter.
 
 ### Sandbox environment
 

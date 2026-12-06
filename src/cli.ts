@@ -30,7 +30,7 @@ const valueFlags = ["--adapter", "--depth", "--profile"];
 /** Short forms of pi-sbx's own flags (only `-P x`, without `=`); `-p` stays pi's `--print`. */
 const aliases: Record<string, string> = { "-P": "--profile" };
 /** pi-sbx's own flags without a value (set to "1" in `flags`). */
-const booleanFlags = ["--rebuild"];
+const booleanFlags = ["--rebuild", "--recreate"];
 
 /** Splits pi-sbx's own flags (`--adapter x` or `--adapter=x`, `-P x`, `--rebuild`) from the arguments passed to `pi` unchanged. */
 function parseArgs(args: string[]): { flags: Record<string, string>; rest: string[] } {
@@ -72,6 +72,8 @@ export async function main(args: string[]): Promise<number> {
 		...(flags["--profile"] && { PI_SBX_PROFILE: flags["--profile"] }),
 		// The extension, not the launcher, builds the image.
 		PI_SBX_REBUILD: flags["--rebuild"],
+		// Replace a resumed session's Sandbox; the extension decides whether a resume needs it.
+		PI_SBX_RECREATE: flags["--recreate"],
 		// Copied history depth (#9); the extension reads it when it creates a Sandbox.
 		...(depth && { PI_SBX_DEPTH: depth }),
 		// Sandbox sessions live apart from ordinary ones, so plain `pi -c` never reopens one.

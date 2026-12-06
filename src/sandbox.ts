@@ -116,21 +116,37 @@ export class SandboxConnection {
 
 	/** Resolves the session's profile, then reattaches the Sandbox recorded in the session or creates (and records) a new one. */
 	private async open(ctx: ExtensionContext): Promise<SandboxHandle> {
-		const profile = resolveProfile(ctx.cwd, this.request, this.adapters);
+		const record = sandboxRecord(ctx.sessionManager.getEntries());
+		// The recorded Sandbox to keep; `--recreate` leaves it for `pi-sbx prune`.
+		const kept = this.request.recreate ? undefined : record;
+		const explicit = this.request.profile !== undefined || this.request.adapter !== undefined;
+		// Without flags a resume keeps its recorded profile; an old record (no profile) keeps its adapter.
+		const request = kept && !explicit ? { profile: kept.profile, adapter: kept.profile === undefined ? kept.adapter : undefined } : this.request;
+		let profile;
+		try {
+			profile = resolveProfile(ctx.cwd, request, this.adapters);
+		} catch (error) {
+			if (request === this.request) throw error;
+			throw new Error(`${(error as Error).message} (resuming this session's Sandbox; choose another with -P <profile> --recreate)`, { cause: error });
+		}
 		const { adapterName, adapter } = profile;
+		// Compared by (adapter, profile), never by Environment key: editing a Dockerfile keeps the Sandbox.
+		if (kept && (kept.adapter !== adapterName || kept.profile !== profile.name)) {
+			const was = kept.profile === undefined ? `adapter ${kept.adapter}` : `profile "${kept.profile}" (adapter ${kept.adapter})`;
+			throw new Error(`this session's Sandbox is ${was}: resume without -P/--adapter to keep it, or add --recreate to replace it with a new Sandbox, losing its state`);
+		}
 		this.adapterName = adapterName;
 		this.profile = profile.name;
 		this.setStatus(ctx, "starting");
 		const log = setupLog(ctx);
 		log(`pi-sbx · github: ${githubCredentialStatus(ctx.cwd)}`);
-		const record = sandboxRecord(ctx.sessionManager.getEntries());
 		const handle = { adapterName, profile: profile.name, adapter };
-		if (record?.adapter === adapterName && (await reattach(adapter, record.sandboxId, log))) {
-			return { ...handle, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
+		if (kept && (await reattach(adapter, kept.sandboxId, log))) {
+			return { ...handle, id: kept.sandboxId, optionalClis: kept.optionalClis ?? [] };
 		}
 		const { id, optionalClis } = await openSandbox(profile, log, checkoutSource(ctx.cwd));
-		if (record) this.notice = lostStateNotice(record);
-		this.appendEntry?.(RECORD_TYPE, { adapter: adapterName, sandboxId: id, optionalClis } satisfies SandboxRecord);
+		if (record) this.notice = lostStateNotice(record, kept ? "could not be reattached" : "was replaced with --recreate");
+		this.appendEntry?.(RECORD_TYPE, { adapter: adapterName, profile: profile.name, sandboxId: id, optionalClis } satisfies SandboxRecord);
 		return { ...handle, id, optionalClis };
 	}
 
