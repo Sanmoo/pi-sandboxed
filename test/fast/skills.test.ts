@@ -1,7 +1,7 @@
 // Loaded skills are mirrored into the Sandbox at their host paths, so the system prompt's skill locations work there.
 import assert from "node:assert/strict";
 import { lstatSync, symlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createExtension } from "../../src/index.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
@@ -50,14 +50,15 @@ test("loaded skills are readable in the Sandbox at their host paths, symlinked s
 	});
 });
 
-test("a skill is sent once per Sandbox: later runs do not resend it", async () => {
+test("skills are sent once per Sandbox, all in one send: later runs do not resend them", async () => {
 	const { home, skills } = skillsHome();
 	const plain = writeSkill(skills, "plain");
+	writeSkill(skills, "other");
 	await withSkills(home, async (h, adapter) => {
 		const sends = countSends(adapter);
 		await h.callTool("read", { path: join(plain, "SKILL.md") });
 		await h.callTool("read", { path: join(plain, "SKILL.md") });
-		assert.deepEqual(sends, [dirname(plain)]);
+		assert.deepEqual(sends, ["/"]);
 	});
 });
 
