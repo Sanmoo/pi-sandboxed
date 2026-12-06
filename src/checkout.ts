@@ -18,19 +18,27 @@ export interface CheckoutSource {
 	depth?: number;
 	/** Ignored paths, relative to the repository root, copied anyway (e.g. a code index). */
 	carry?: string[];
-	/** Command run in /workspace after the copy; its failure is only a warning. */
-	postCopy?: string;
+	/** Commands run in order in /workspace after the copy; a failure is only a warning. */
+	postCopy?: string[];
 }
 
-/** The checkout source of a session in `cwd`: `--depth` from the launcher, `carry`/`postCopy` from the config file. */
-export function checkoutSource(cwd: string): CheckoutSource {
+/**
+ * The checkout source of a session in `cwd`: `--depth` from the launcher; `carry` (without repeats) and `postCopy`
+ * from the user config, then from the project config (`project`, already validated).
+ */
+export function checkoutSource(cwd: string, project: { carry?: string[]; postCopy?: string } = {}): CheckoutSource {
 	const { carry, postCopy } = readConfig();
 	if (carry !== undefined && !(Array.isArray(carry) && carry.every((p) => typeof p === "string"))) {
 		throw new Error("pi-sbx config: carry must be a list of paths");
 	}
 	if (postCopy !== undefined && typeof postCopy !== "string") throw new Error("pi-sbx config: postCopy must be a string");
 	const depth = process.env.PI_SBX_DEPTH ? Number(process.env.PI_SBX_DEPTH) : undefined;
-	return { cwd, depth, carry, postCopy };
+	return {
+		cwd,
+		depth,
+		carry: [...new Set([...(carry ?? []), ...(project.carry ?? [])])],
+		postCopy: [postCopy, project.postCopy].filter((command) => command !== undefined),
+	};
 }
 
 /** Where the tar is extracted in the Sandbox; paths are relative to `/` (see `quotedFromRoot` in tools/remote.ts). */
@@ -126,11 +134,11 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 		rmSync(temp, { recursive: true, force: true });
 	}
 
-	if (source.postCopy) {
-		log(`pi-sbx · post-copy: ${source.postCopy}…`);
-		const { exitCode, output } = await execCollect(adapter, id, source.postCopy, "/workspace");
-		if (exitCode === 0) log("pi-sbx · post-copy: ok");
-		else log(`pi-sbx · post-copy: failed (exit ${exitCode}), continuing: ${output}`, "warning");
+	for (const command of source.postCopy ?? []) {
+		log(`pi-sbx · post-copy: ${command}…`);
+		const { exitCode, output } = await execCollect(adapter, id, command, "/workspace");
+		if (exitCode === 0) log(`pi-sbx · post-copy: ${command}: ok`);
+		else log(`pi-sbx · post-copy: ${command}: failed (exit ${exitCode}), continuing: ${output}`, "warning");
 	}
 }
 

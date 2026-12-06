@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
-import { requireAdapterConsent } from "./consent.ts";
+import { requireAdapterConsent, requireCarryConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { checkoutSource } from "./checkout.ts";
@@ -132,7 +132,9 @@ export class SandboxConnection {
 		if (record?.adapter === adapterName && (await reattach(adapter, record.sandboxId, log))) {
 			return { ...handle, id: record.sandboxId, optionalClis: record.optionalClis ?? [] };
 		}
-		const { id, optionalClis } = await openSandbox(profile, log, checkoutSource(ctx.cwd));
+		const checkout = checkoutSource(ctx.cwd, profile);
+		await requireCarryConsent(ctx, profile.carry);
+		const { id, optionalClis } = await openSandbox(profile, log, checkout);
 		if (record) this.notice = lostStateNotice(record);
 		this.appendEntry?.(RECORD_TYPE, { adapter: adapterName, sandboxId: id, optionalClis } satisfies SandboxRecord);
 		return { ...handle, id, optionalClis };

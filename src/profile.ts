@@ -26,6 +26,10 @@ export interface ProjectProfile {
 export interface ProjectConfig {
 	/** Optional with a single profile. */
 	default?: string;
+	/** Ignored paths copied into a new Sandbox, after the user config's; only with the user's consent (ADR-0007). */
+	carry?: string[];
+	/** Run in /workspace after the user config's `postCopy`. */
+	postCopy?: string;
 	profiles: Record<string, ProjectProfile>;
 }
 
@@ -38,6 +42,9 @@ export interface ResolvedProfile {
 	source: EnvironmentSource;
 	/** For adapters that implement `keepAlive`; undefined means the adapter's default. */
 	idleStopMinutes?: number;
+	/** The project config's `carry` and `postCopy`, whatever the profile. */
+	carry?: string[];
+	postCopy?: string;
 }
 
 /** Resolves the session's profile; every invalid config or request throws an error naming the fix. */
@@ -65,9 +72,10 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	}
 	const profile = project.profiles[name];
 	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
+	const { carry, postCopy } = project;
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile.
-	if (request.adapter !== undefined) return withEnvironment(undefined, request.adapter, adapters, dir, profile.environment, undefined);
-	return withEnvironment(name, profile.adapter, adapters, dir, profile.environment, profile.idleStopMinutes);
+	if (request.adapter !== undefined) return { ...withEnvironment(undefined, request.adapter, adapters, dir, profile.environment, undefined), carry, postCopy };
+	return { ...withEnvironment(name, profile.adapter, adapters, dir, profile.environment, profile.idleStopMinutes), carry, postCopy };
 }
 
 function withEnvironment(
@@ -110,6 +118,10 @@ function readProjectConfig(file: string): ProjectConfig | undefined {
 	const invalid = (why: string) => new Error(`invalid project config ${file}: ${why}`);
 	if (!isObject(config)) throw invalid("expected a JSON object");
 	if (config.default !== undefined && typeof config.default !== "string") throw invalid(`"default" must be a profile name`);
+	if (config.carry !== undefined && !(Array.isArray(config.carry) && config.carry.every((path) => typeof path === "string"))) {
+		throw invalid(`"carry" must be a list of paths`);
+	}
+	if (config.postCopy !== undefined && typeof config.postCopy !== "string") throw invalid(`"postCopy" must be a command string`);
 	if (!isObject(config.profiles) || Object.keys(config.profiles).length === 0) throw invalid(`"profiles" must name at least one profile`);
 	for (const [name, profile] of Object.entries(config.profiles)) {
 		if (!isObject(profile) || typeof profile.adapter !== "string") throw invalid(`profile "${name}" needs an "adapter"`);

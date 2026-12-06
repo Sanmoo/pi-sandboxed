@@ -22,6 +22,18 @@ export async function requireAdapterConsent(ctx: ExtensionContext, profile: Reso
 	await requireConsent(ctx, `adapter:${profile.adapterName}`, `the ${profile.adapterName} adapter`, `Profile "${profile.name}" ${risk}.`);
 }
 
+/** Asks before the project's `carry` enters a new Sandbox; a list with a path not yet allowed asks again. */
+export async function requireCarryConsent(ctx: ExtensionContext, carry: string[] | undefined): Promise<void> {
+	if (!carry?.length) return;
+	const paths = [...new Set(carry)].sort();
+	await requireConsent(
+		ctx,
+		`carry:${JSON.stringify(paths)}`,
+		`the carry list ${paths.join(", ")}`,
+		"These ignored files are copied into every new Sandbox, which may be remote.",
+	);
+}
+
 /**
  * Resolves when the user allows `subject` for the repository of `ctx.cwd`: from a saved decision, else by asking.
  * A refusal (now or saved) or a missing interactive UI throws, naming how to allow it.
@@ -30,7 +42,7 @@ export async function requireConsent(ctx: ExtensionContext, subject: string, wha
 	const root = realpathSync(repositoryRoot(ctx.cwd));
 	const file = join(configDir(), "consent.json");
 	const decisions = readDecisions(file);
-	const howToAllow = `set "${subject}": true under "${root}" in ${file}`;
+	const howToAllow = `set ${JSON.stringify(subject)}: true under "${root}" in ${file}`;
 	let allowed = decisions[root]?.[subject];
 	if (allowed === undefined) {
 		if (!ctx.hasUI) throw new Error(`${root} chooses ${what}, which needs your consent: run pi-sbx interactively to answer, or ${howToAllow}`);
