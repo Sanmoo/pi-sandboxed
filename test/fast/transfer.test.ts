@@ -60,6 +60,22 @@ test("an upload request can carry a directory into a chosen Sandbox directory", 
 	});
 });
 
+test("names that start with a dash, like Pi's session directories, transfer both ways", async () => {
+	await withSandbox(async (h, adapter, id) => {
+		put(join(h.cwd, "--home-user-repo--/s.jsonl"), "{}");
+		h.ui.answers.push("Approve");
+		const up = await h.callTool("request_upload", { path: "--home-user-repo--", reason: "sessions" });
+		assert.equal(up.isError, false, up.text);
+		assert.equal(readFileSync(adapter.hostPath(id, "/workspace/--home-user-repo--/s.jsonl"), "utf8"), "{}");
+
+		put(adapter.hostPath(id, "/workspace/-report.md"), "# done\n");
+		h.ui.answers.push("Approve");
+		const down = await h.callTool("offer_download", { path: "-report.md", reason: "report" });
+		assert.equal(down.isError, false, down.text);
+		assert.equal(readFileSync(join(h.cwd, "-report.md"), "utf8"), "# done\n");
+	});
+});
+
 test("the user can change the path of an upload, and only that path is copied", async () => {
 	await withSandbox(async (h, adapter, id) => {
 		put(join(h.cwd, "secrets.env"), "TOKEN=x");

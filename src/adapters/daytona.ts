@@ -393,7 +393,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			const archive = `/tmp/pi-sbx-receive-${randomUUID()}.tar`;
 			await check(
 				sandbox,
-				'cd "$(dirname "$1")" && tar -c -f "$2" "$(basename "$1")" || { s=$?; rm -f "$2"; exit $s; }',
+				'cd "$(dirname "$1")" && tar -c -f "$2" -- "$(basename "$1")" || { s=$?; rm -f "$2"; exit $s; }',
 				[source, archive],
 				"tar -c",
 			);

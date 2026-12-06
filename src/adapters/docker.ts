@@ -164,7 +164,7 @@ export function createDockerAdapter({ name = "docker", labels = {}, contract = [
 		async receive(id, source) {
 			const child = spawn(
 				"docker",
-				["exec", "-u", "0", id, "sh", "-c", 'cd "$(dirname "$1")" && tar -c -f - "$(basename "$1")"', "sh", source],
+				["exec", "-u", "0", id, "sh", "-c", 'cd "$(dirname "$1")" && tar -c -f - -- "$(basename "$1")"', "sh", source],
 				{ stdio: ["ignore", "pipe", "pipe"] },
 			);
 			const out = new PassThrough();
