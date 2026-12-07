@@ -33,7 +33,7 @@ The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`
 _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contract"
 
 **Idle stop**:
-The Sandbox of a root session on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); Pi stays open and the next use resumes it.
+The Sandbox of a root session on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); Pi stays open and the next prompt, `!` command or Sandbox operation resumes it; a run that reaches no Sandbox (such as a tool-free turn started by another extension) does not.
 _Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state)
 
 **Cost estimate**:

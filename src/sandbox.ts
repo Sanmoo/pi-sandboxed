@@ -330,6 +330,11 @@ export class SandboxConnection {
 		this.sandbox?.idle?.touch();
 	}
 
+	/** Whether the Sandbox is idle-stopped: nothing reached it since it stopped, so nothing in it changed. */
+	get idleStopped(): boolean {
+		return this.sandbox?.idle?.idleStopped ?? false;
+	}
+
 	/** A run of this session started (true) or settled (false). */
 	setRunning(running: boolean): void {
 		this.running = running;

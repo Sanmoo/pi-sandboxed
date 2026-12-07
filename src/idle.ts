@@ -56,6 +56,11 @@ export class IdleStop {
 		});
 	}
 
+	/** Whether the Sandbox is idle-stopped now. */
+	get idleStopped(): boolean {
+		return this.stopped;
+	}
+
 	/** Ends the clock; resolves whether the Sandbox is idle-stopped. */
 	async close(): Promise<boolean> {
 		this.closed = true;
