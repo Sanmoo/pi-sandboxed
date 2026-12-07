@@ -11,6 +11,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createExtension } from "../../src/index.ts";
 import { prune } from "../../src/prune.ts";
 import { STATUS_KEY } from "../../src/sandbox.ts";
+import { git } from "../helpers/git-repo.ts";
 import { installDouble, installedDoublePath } from "../helpers/installed-double.ts";
 import { type Seam1, startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter, type TempDirAdapter } from "../helpers/temp-dir-adapter.ts";
@@ -112,6 +113,25 @@ test("the agent is told once, in its next run, that processes ended and files we
 		assert.match(await modelContext(h), /stopped after 0\.002 minutes without activity.*processes.*ended.*files were kept/);
 		assert.equal((await modelContext(h, "again")).match(/without activity/g)?.length, 1, "not repeated in the next run");
 	});
+});
+
+test("a run that reaches no Sandbox (another extension's tool-free turn) leaves it stopped; the next prompt resumes it", async () => {
+	const adapter = counting();
+	// A git checkout, so the end of each turn syncs the Sandbox's commits back.
+	const h = await startSeam1({ extensions: [createExtension({ double: adapter })], env: sandboxEnv(), prepare: (cwd) => git(cwd, "init", "-q") });
+	try {
+		await idleStopped(h, adapter);
+		h.faux.setResponses([fauxAssistantMessage(fauxText("OK"))]);
+		await h.session.sendCustomMessage({ customType: "ping", content: "Reply OK", display: false }, { triggerTurn: true });
+		await h.session.agent.waitForIdle();
+		assert.equal(adapter.resumes, 0, "not resumed");
+		assert.equal(await state(adapter), "stopped");
+		await modelContext(h);
+		await until("running again", async () => (await state(adapter)) === "running");
+		assert.equal(adapter.resumes, 1);
+	} finally {
+		await h.dispose();
+	}
 });
 
 test("a long command is never stopped; the clock starts once the run settles", async () => {
