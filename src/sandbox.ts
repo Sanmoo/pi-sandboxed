@@ -8,7 +8,7 @@ import { requireAdapterConsent, requireCarryConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { IdleStop } from "./idle.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
-import { checkoutSource } from "./checkout.ts";
+import { behindUpstreamNotice, checkoutSource } from "./checkout.ts";
 import { repositoryRoot } from "./environment.ts";
 import { type RegistryEntry, updateEntry } from "./registry.ts";
 import { type ProfileRequest, type ResolvedProfile, resolveProfile } from "./profile.ts";
@@ -400,8 +400,11 @@ export class SandboxConnection {
 		}
 		const checkout = checkoutSource(ctx.cwd, profile);
 		await requireCarryConsent(ctx, profile.carry);
+		// Alongside the image build and the copy, never failing them.
+		const behind = behindUpstreamNotice(ctx.cwd);
 		const { id, optionalClis } = await openSandbox(profile, log, checkout);
-		if (record) this.notice = lostStateNotice(record, kept ? "could not be reattached" : "was replaced with --recreate");
+		const lost = record && lostStateNotice(record, kept ? "could not be reattached" : "was replaced with --recreate");
+		this.notice = [this.notice, lost, await behind].filter(Boolean).join("\n\n") || undefined;
 		this.appendEntry?.(RECORD_TYPE, { adapter: adapterName, profile: profile.name, sandboxId: id, optionalClis } satisfies SandboxRecord);
 		return { ...handle, id, optionalClis };
 	}
