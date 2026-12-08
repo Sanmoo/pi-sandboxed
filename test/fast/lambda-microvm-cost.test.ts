@@ -64,6 +64,24 @@ test("without pricing:GetProducts the Cost estimate rejects with CostEstimateNot
 	});
 });
 
+test("without pricing:GetProducts the Cost estimate names the permission even when the MicroVM cannot be looked up", async () => {
+	const { adapter } = await microvm(lambdaMicrovmsMemoryDouble({ pricingDenied: true }));
+	await assert.rejects(adapter.costEstimate!("vm-gone"), (error: CostEstimateNotPermittedError) => {
+		assert.equal(error.code, CostEstimateNotPermittedError.CODE);
+		return true;
+	});
+});
+
+test("repeated Cost estimates look a MicroVM's image settings up once", async () => {
+	const double = lambdaMicrovmsMemoryDouble();
+	const { adapter, id } = await microvm(double);
+	const lookups = () => double.calls.filter(([method]) => method === "getMicrovmImageVersion").length;
+	await adapter.costEstimate!(id);
+	const first = lookups();
+	await adapter.costEstimate!(id);
+	assert.equal(lookups(), first);
+});
+
 /** A lambda-microvm session over `double`, run through `body`. */
 async function session(double: ReturnType<typeof lambdaMicrovmsMemoryDouble>, body: (h: Awaited<ReturnType<typeof startSeam1>>) => Promise<void>) {
 	const config = tempDir("config");

@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { BASELINE_MIB } from "./adapter.ts";
 import { configDir } from "./config.ts";
 import { repositoryRoot } from "./environment.ts";
 import { isObject, type ResolvedProfile } from "./profile.ts";
@@ -38,21 +39,18 @@ export async function requireCarryConsent(ctx: ExtensionContext, carry: string[]
 	);
 }
 
-/** The lambda-microvm baseline every size is a multiple of: 1 vCPU and 2048 MiB. */
-const BASELINE_MIB = 2048;
-
-/** Asks before a new Sandbox is larger, so costlier, than the baseline; an allowed size covers smaller ones (#89). */
-export async function requireSizeConsent(ctx: ExtensionContext, profile: ResolvedProfile): Promise<void> {
+/** Asks before a new lambda-microvm Sandbox is larger, so costlier, than the baseline; an allowed size covers smaller ones (#89). */
+export async function requireLambdaMicrovmSizeConsent(ctx: ExtensionContext, profile: ResolvedProfile): Promise<void> {
 	const memoryMiB = profile.image?.memoryMiB;
-	if (!memoryMiB || memoryMiB <= BASELINE_MIB) return;
-	const prefix = `size:${profile.adapterName}:`;
+	if (profile.adapterName !== "lambda-microvm" || !memoryMiB || memoryMiB <= BASELINE_MIB) return;
+	const prefix = "size:lambda-microvm:";
 	const allowedBefore = (saved: Record<string, boolean>) =>
 		Object.entries(saved).some(([subject, allowed]) => allowed && subject.startsWith(prefix) && Number(subject.slice(prefix.length)) >= memoryMiB);
 	const multiple = memoryMiB / BASELINE_MIB;
 	await requireConsent(
 		ctx,
 		`${prefix}${memoryMiB}`,
-		`a ${memoryMiB} MiB ${profile.adapterName} Sandbox (${multiple} vCPUs, ${multiple}x the baseline price)`,
+		`a ${memoryMiB} MiB lambda-microvm Sandbox (${multiple} vCPUs, ${multiple}x the baseline price)`,
 		`Profile "${profile.name}" sets "memoryMiB", billed to your AWS account at ${multiple} times the ${BASELINE_MIB} MiB baseline.`,
 		allowedBefore,
 	);

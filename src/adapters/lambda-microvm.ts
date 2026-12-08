@@ -25,7 +25,7 @@ import type {
 } from "@aws-sdk/client-lambda-microvms";
 import type { GetProductsRequest, GetProductsResponse } from "@aws-sdk/client-pricing";
 import type { DeleteObjectRequest, PutObjectCommandInput } from "@aws-sdk/client-s3";
-import { CostEstimateNotPermittedError, type ImageSettings, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
+import { ARCHITECTURES, BASELINE_MIB, CostEstimateNotPermittedError, DEFAULT_IMAGE, type ImageSettings, MEMORY_SIZES, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
 import { configDir, type LambdaMicrovmConfig, readConfig } from "../config.ts";
 import { DEFAULT_IDLE_STOP_MINUTES, WORKSPACE } from "../sandbox.ts";
 import { zip } from "../zip.ts";
@@ -56,10 +56,9 @@ const BUILD_TIMEOUT_MS = 15 * 60_000;
 const TOKEN_MINUTES = 60;
 const TOKEN_REFRESH_MS = 50 * 60_000;
 type Architecture = ImageSettings["architecture"];
-/** The image settings of a profile that sets none (the implicit profile, an ad hoc `--adapter`). */
-const DEFAULT_IMAGE: ImageSettings = { architecture: "arm64", memoryMiB: 2048 };
-/** A MicroVM is billed for its baseline memory plus 1 vCPU per 2048 MiB of it (ADR-0008: $0.126/h on arm64 in us-east-1 for 2048 MiB). */
-const MIB_PER_VCPU = 2048;
+/** The service's `cpuConfigurations` architectures. */
+const CPU_ARCHITECTURES: Record<string, Architecture> = { ARM_64: "arm64", X86_64: "x86_64" };
+// A MicroVM is billed for its baseline memory plus 1 vCPU per BASELINE_MIB of it (ADR-0008: $0.126/h on arm64 in us-east-1 for 2048 MiB).
 // shortcut: a snapshot is billed by the memory and disk it holds, which no API gives; the baseline memory stands in for
 // it, and snapshot storage (about $0.0001/GB-hour) is left out. Upgrade if estimates drift from the bill.
 /** The Price List API is served from us-east-1 only (among a few), whatever region the MicroVMs run in. */
@@ -239,34 +238,42 @@ export function createLambdaMicrovmAdapter({
 		}
 		throw new Error(`the Price List API has no price for ${group} in ${region}`);
 	};
-	/** Each architecture's list prices, fetched once (a failure is forgotten, so the next estimate asks again). */
-	const prices = new Map<Architecture, Promise<number[]>>();
-	const listPrices = (architecture: Architecture) => {
-		const arm = architecture === "x86_64" ? "" : "-ARM";
-		// The `group` names of the AWSLambda offer file (checked against its us-east-1 edition, 2026-12).
-		const groups = [`vCPU-Second${arm}`, `Memory-GB-Second${arm}`, "Snapshot-Read-GB", "Snapshot-Write-GB"];
-		let cached = prices.get(architecture);
-		if (!cached) {
-			cached = Promise.all(groups.map((group) => listPrice(`AWS-Lambda-MicroVM-${group}`)));
-			prices.set(architecture, cached);
-			cached.catch(() => prices.delete(architecture));
-		}
-		return cached;
+	/** `get(key)`'s promise, kept per key once made; a failure is forgotten, so the next call asks again. */
+	const memoize = <K, V>(get: (key: K) => Promise<V>) => {
+		const cache = new Map<K, Promise<V>>();
+		return (key: K) => {
+			let cached = cache.get(key);
+			if (!cached) {
+				cached = get(key);
+				cache.set(key, cached);
+				cached.catch(() => cache.delete(key));
+			}
+			return cached;
+		};
 	};
+	// The `group` names of the AWSLambda offer file (checked against its us-east-1 edition, 2026-12).
+	const listPrices = (groups: string[]) => Promise.all(groups.map((group) => listPrice(`AWS-Lambda-MicroVM-${group}`)));
+	/** The snapshot read and write prices, the same for every architecture. */
+	const snapshotPrices = memoize(() => listPrices(["Snapshot-Read-GB", "Snapshot-Write-GB"]));
+	/** An architecture's vCPU-second and GB-second prices. */
+	const computePrices = memoize((architecture: Architecture) => {
+		const arm = architecture === "x86_64" ? "" : "-ARM";
+		return listPrices([`vCPU-Second${arm}`, `Memory-GB-Second${arm}`]);
+	});
 	/**
-	 * MicroVM `id`'s architecture and memory, from its image version, else from its image's name
-	 * (`…-<architecture>-<memoryMiB>`, the Environment key); an image named before #89 is 2048 MiB.
+	 * MicroVM `id`'s image settings, from its image version, else from its image's name, which ends with the Environment
+	 * key's `-<architecture>-<memoryMiB>`; one named before #88/#89 has the defaults. They never change for a MicroVM.
 	 */
-	const imageSettingsOf = async (id: string): Promise<{ architecture: Architecture; memoryMiB: number }> => {
+	const imageSettingsOf = memoize(async (id: string): Promise<ImageSettings> => {
 		const client = await microvms();
 		const { imageArn = "", imageVersion } = await client.getMicrovm({ microvmIdentifier: id });
 		const version = await client.getMicrovmImageVersion({ imageIdentifier: imageArn, imageVersion }).catch(() => undefined);
-		const cpu = version?.cpuConfigurations?.[0]?.architecture;
-		return {
-			architecture: cpu ? (cpu === "X86_64" ? "x86_64" : "arm64") : /-x86_64(?:-|$)/.test(imageArn) ? "x86_64" : "arm64",
-			memoryMiB: version?.resources?.[0]?.minimumMemoryInMiB ?? Number(/-(?:arm64|x86_64)-(\d+)$/.exec(imageArn)?.[1] ?? DEFAULT_IMAGE.memoryMiB),
-		};
-	};
+		const [, nameArchitecture, nameMemory] = /-(arm64|x86_64)(?:-(\d+))?$/.exec(imageArn) ?? [];
+		const versionMemory = version?.resources?.[0]?.minimumMemoryInMiB;
+		const architecture = CPU_ARCHITECTURES[version?.cpuConfigurations?.[0]?.architecture ?? ""] ?? ARCHITECTURES.find((a) => a === nameArchitecture);
+		const memoryMiB = MEMORY_SIZES.find((size) => size === (versionMemory ?? Number(nameMemory)));
+		return { architecture: architecture ?? DEFAULT_IMAGE.architecture, memoryMiB: memoryMiB ?? DEFAULT_IMAGE.memoryMiB };
+	});
 
 	/** Endpoint and request headers of each MicroVM, with the time its auth token is renewed. */
 	const connections = new Map<string, Promise<{ base: string; headers: Record<string, string>; renewAt: number }>>();
@@ -458,13 +465,14 @@ export function createLambdaMicrovmAdapter({
 		},
 
 		async costEstimate(id) {
-			// Prices before usage: a missing permission is reported even while the runner cannot be reached.
+			// Prices first: a missing permission is reported even while the MicroVM cannot be reached.
+			const [snapshotRead, snapshotWrite] = await snapshotPrices(undefined);
 			const { architecture, memoryMiB } = await imageSettingsOf(id);
-			const [vcpuSecond, gbSecond, snapshotRead, snapshotWrite] = await listPrices(architecture);
+			const [vcpuSecond, gbSecond] = await computePrices(architecture);
 			// What the runner's hooks counted; a suspended MicroVM does not answer, and the last figure stays shown.
 			const { seconds, starts, suspends } = (await (await request(id, "/usage")).json()) as { seconds: number; starts: number; suspends: number };
 			const gb = memoryMiB / 1024;
-			return seconds * ((memoryMiB / MIB_PER_VCPU) * vcpuSecond + gb * gbSecond) + gb * (starts * snapshotRead + suspends * snapshotWrite);
+			return seconds * ((memoryMiB / BASELINE_MIB) * vcpuSecond + gb * gbSecond) + gb * (starts * snapshotRead + suspends * snapshotWrite);
 		},
 
 		async list() {

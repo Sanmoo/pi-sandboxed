@@ -2,16 +2,13 @@
 // project's `.pi-sbx/config.json` and the user config (ADR-0006).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ImageSettings, SandboxAdapter, SandboxEnvironment } from "./adapter.ts";
+import { ARCHITECTURES, DEFAULT_IMAGE, type ImageSettings, MEMORY_SIZES, type SandboxAdapter, type SandboxEnvironment } from "./adapter.ts";
 import { carryPostCopyError, readConfig } from "./config.ts";
 import { type EnvironmentSource, fallbackEnvironment, repositoryRoot } from "./environment.ts";
 
 export const DEFAULT_ADAPTER = "docker";
 /** The only adapter whose profiles have image settings (`architecture`, `memoryMiB`). */
 const IMAGE_SETTINGS_ADAPTER = "lambda-microvm";
-const ARCHITECTURES = ["arm64", "x86_64"];
-/** The sizes the service's base image accepts within its 8 GB baseline ceiling (ADR-0012). */
-const MEMORY_SIZES = [2048, 4096, 8192];
 
 /** What the user typed on `pi-sbx`: `-P`/`--profile` and `--adapter` (never both), and `--recreate`. */
 export interface ProfileRequest {
@@ -133,7 +130,7 @@ interface ProfileChoice {
 }
 
 /** Turns the chosen adapter, environment and settings into a ResolvedProfile: looks up the adapter, its idleStopMinutes and the environment's Dockerfile. */
-function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, architecture = "arm64", memoryMiB = 2048, adapters, dir }: ProfileChoice): ResolvedProfile {
+function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, architecture = DEFAULT_IMAGE.architecture, memoryMiB = DEFAULT_IMAGE.memoryMiB, adapters, dir }: ProfileChoice): ResolvedProfile {
 	const adapter = adapters[adapterName];
 	if (!adapter) throw new Error(`unknown Sandbox adapter "${adapterName}"; expected one of: ${Object.keys(adapters).join(", ")}`);
 	const idleStopMinutes = adapter.keepAlive ? (profileIdleStopMinutes ?? globalIdleStopMinutes()) : undefined;
@@ -191,13 +188,13 @@ function readProjectConfig(file: string, adapterNames: string[]): ProjectConfig 
 		}
 		if (profile.architecture !== undefined) {
 			if (profile.adapter !== IMAGE_SETTINGS_ADAPTER) throw invalid(`profile "${name}": "architecture" is for the ${IMAGE_SETTINGS_ADAPTER} adapter only`);
-			if (!ARCHITECTURES.includes(profile.architecture as string)) {
+			if (!ARCHITECTURES.some((architecture) => architecture === profile.architecture)) {
 				throw invalid(`profile "${name}": "architecture" must be ${ARCHITECTURES.join(" or ")}, got ${JSON.stringify(profile.architecture)}`);
 			}
 		}
 		if (profile.memoryMiB !== undefined) {
 			if (profile.adapter !== IMAGE_SETTINGS_ADAPTER) throw invalid(`profile "${name}": "memoryMiB" is for the ${IMAGE_SETTINGS_ADAPTER} adapter only`);
-			if (!MEMORY_SIZES.includes(profile.memoryMiB as number)) {
+			if (!MEMORY_SIZES.some((size) => size === profile.memoryMiB)) {
 				throw invalid(`profile "${name}": "memoryMiB" must be one of ${MEMORY_SIZES.join(", ")}, got ${JSON.stringify(profile.memoryMiB)}`);
 			}
 		}

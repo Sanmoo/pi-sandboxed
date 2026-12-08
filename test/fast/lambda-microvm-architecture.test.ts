@@ -205,8 +205,8 @@ test("each Sandbox's Cost estimate is at its own architecture's list price witho
 	const double = lambdaMicrovmsMemoryDouble();
 	assert.deepEqual(await costsWithoutProfile(double), { arm64: "~$0.13", x86_64: "~$0.15" });
 	const groups = double.calls.filter(([method]) => method === "getProducts").map(([, input]: [string, any]) => input.Filters.find((f: any) => f.Field === "group").Value);
-	// Four prices per architecture, asked in the first round only.
-	assert.equal(groups.length, 8, groups.join(", "));
+	// Two compute prices per architecture and the two shared snapshot prices, asked in the first round only.
+	assert.equal(groups.length, 6, groups.join(", "));
 	assert.ok(groups.includes("AWS-Lambda-MicroVM-vCPU-Second") && groups.includes("AWS-Lambda-MicroVM-vCPU-Second-ARM"), groups.join(", "));
 });
 

@@ -114,6 +114,7 @@ export function lambdaMicrovmsMemoryDouble({
 			return { imageArn: found.imageArn, imageVersion: version };
 		},
 		async getMicrovmImageVersion({ imageIdentifier, imageVersion }) {
+			calls.push(["getMicrovmImageVersion", { imageIdentifier, imageVersion }]);
 			const { imageArn, versions } = image(imageIdentifier!);
 			const found = versions.find((v) => v.version === imageVersion);
 			if (!found) throw notFound(`version ${imageVersion} of image ${imageIdentifier}`);
