@@ -147,11 +147,13 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 					detached: true,
 				});
 				runners.push(runner);
+				// The service calls the ready hook during the build, before the snapshot, until it answers 200; then the run hook.
 				for (let i = 0; ; i++) {
-					const hook = await fetch(`http://127.0.0.1:${hooksPort}/aws/lambda-microvms/runtime/v1/run`, { method: "POST" }).catch((error) => (i < 100 ? undefined : Promise.reject(error)));
-					if (hook?.ok) break;
+					const hook = await fetch(`http://127.0.0.1:${hooksPort}/aws/lambda-microvms/runtime/v1/ready`, { method: "POST" }).catch((error) => (i < 100 ? undefined : Promise.reject(error)));
+					if (hook?.status === 200) break;
 					await new Promise((resolve) => setTimeout(resolve, 50));
 				}
+				assert.equal((await fetch(`http://127.0.0.1:${hooksPort}/aws/lambda-microvms/runtime/v1/run`, { method: "POST" })).status, 200);
 				const id = `microvm-${randomUUID()}`;
 				const endpoint = `http://127.0.0.1:${port}`;
 				vms.set(id, { id, imageArn: image(input.imageIdentifier!)!.imageArn, state: "RUNNING", endpoint, hooks: `http://127.0.0.1:${hooksPort}`, runner });
@@ -317,6 +319,11 @@ test("ensureImage builds from a zip of the environment directory, the runner and
 	assert.deepEqual(input.cpuConfigurations, [{ architecture: "ARM_64" }]);
 	assert.deepEqual(input.resources, [{ minimumMemoryInMiB: 2048 }]);
 	assert.deepEqual(input.additionalOsCapabilities, ["ALL"], "dockerd can run in the MicroVM");
+	assert.deepEqual(
+		input.hooks,
+		{ port: 9000, microvmHooks: { run: "ENABLED", suspend: "ENABLED", resume: "ENABLED" }, microvmImageHooks: { ready: "ENABLED" } },
+		"the service requires the ready hook with the lifecycle hooks the Cost estimate counts by",
+	);
 	assert.deepEqual((input as CreateMicrovmImageRequest).tags, { "pi-sandboxed.adapter": "lambda-microvm" });
 });
 
@@ -333,6 +340,7 @@ test("ensureImage reuses a built image, and a rebuild makes a new version of it"
 	assert.equal(versions.length, 2);
 	assert.deepEqual(versions[1].input.cpuConfigurations, [{ architecture: "X86_64" }]);
 	assert.deepEqual(versions[1].input.resources, [{ minimumMemoryInMiB: 4096 }]);
+	assert.equal(versions[1].input.hooks?.microvmImageHooks?.ready, "ENABLED", "an update enables the ready hook too");
 	assert.equal(double.objects.size, 0);
 });
 
@@ -350,7 +358,7 @@ test("create runs the MicroVM for 8 h at most, idle-suspended after idleStopMinu
 	await adapter.create(image, 15);
 	await adapter.create(image);
 	const [first, second] = double.runs;
-	assert.equal(first.imageIdentifier, image);
+	assert.equal(first.imageIdentifier, double.images.get(image)!.imageArn, "RunMicrovm takes the image's ARN, not its name");
 	assert.equal(first.maximumDurationInSeconds, 28800);
 	assert.deepEqual(first.idlePolicy, { maxIdleDurationSeconds: 900, suspendedDurationSeconds: 28800, autoResumeEnabled: false });
 	assert.equal(second.idlePolicy?.maxIdleDurationSeconds, 600, "10 minutes by default");

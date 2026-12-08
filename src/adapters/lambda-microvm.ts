@@ -204,6 +204,10 @@ export function createLambdaMicrovmAdapter({
 			if (image.name?.startsWith(imagePrefix)) yield image;
 		}
 	};
+	/** The adapter's image named exactly `name`, if any. */
+	const imageNamed = async (name: string) => {
+		for await (const image of ownImages(name)) if (image.name === name) return image;
+	};
 	const baseImageArn = async () => {
 		const client = await microvms();
 		const arns: string[] = [];
@@ -319,8 +323,7 @@ export function createLambdaMicrovmAdapter({
 			const client = await microvms();
 			// The service caps image names at 64 characters (#88): 96 bits of the hash still tell environments apart.
 			const name = `${imagePrefix}${key.replace(/^[0-9a-f]{64}/, (hash) => hash.slice(0, IMAGE_HASH_CHARS))}`;
-			let existing: { imageArn?: string; latestActiveImageVersion?: string } | undefined;
-			for await (const image of ownImages(name)) if (image.name === name) existing = image;
+			const existing = await imageNamed(name);
 			// shortcut: an image another session is still building is built again (a new version) instead of awaited; poll its
 			// in-progress version instead if concurrent first sessions on one Environment key become common.
 			if (existing?.latestActiveImageVersion && !rebuild) return name;
@@ -338,7 +341,12 @@ export function createLambdaMicrovmAdapter({
 					resources: [{ minimumMemoryInMiB: memoryMiB }],
 					// dockerd needs it. #35 lists it under RunMicrovm, but the SDK has it on the image only.
 					additionalOsCapabilities: ["ALL"],
-					hooks: { port: HOOKS_PORT, microvmHooks: { run: "ENABLED", suspend: "ENABLED", resume: "ENABLED" } },
+					// The service refuses lifecycle hooks without the ready image hook (#91); the runner answers it at once.
+					hooks: {
+						port: HOOKS_PORT,
+						microvmHooks: { run: "ENABLED", suspend: "ENABLED", resume: "ENABLED" },
+						microvmImageHooks: { ready: "ENABLED" },
+					},
 				};
 				// A failed or rebuilt image gets a new version, so its MicroVMs stay listed under it.
 				const { imageArn, imageVersion } = existing
@@ -364,8 +372,11 @@ export function createLambdaMicrovmAdapter({
 		},
 
 		async create(image, idleStopMinutes = DEFAULT_IDLE_STOP_MINUTES) {
+			// RunMicrovm takes only the image's ARN, not the name ensureImage returns (#91).
+			const imageArn = (await imageNamed(image))?.imageArn;
+			if (!imageArn) throw new Error(`lambda-microvm image ${image} not found`);
 			const { microvmId } = await (await microvms()).runMicrovm({
-				imageIdentifier: image,
+				imageIdentifier: imageArn,
 				maximumDurationInSeconds: MAXIMUM_DURATION_SECONDS,
 				idlePolicy: {
 					maxIdleDurationSeconds: Math.max(60, Math.round(idleStopMinutes * 60)),

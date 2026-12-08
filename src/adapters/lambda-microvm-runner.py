@@ -9,7 +9,9 @@
 #   command's process group; POST /send?path=<dir> extracts the tar body there; GET /receive?path=<path> answers a tar
 #   holding the path under its basename; GET /usage answers what the hooks counted, `{seconds, starts, suspends}`.
 # - the MicroVM lifecycle hooks (PI_SBX_RUNNER_HOOKS_PORT, 9000): the run, suspend and resume hooks count the seconds
-#   the MicroVM runs (the Cost estimate; no AWS API gives it), its starts and its suspends.
+#   the MicroVM runs (the Cost estimate; no AWS API gives it), its starts and its suspends. The image build's ready hook,
+#   which the service requires with them, gets 200 as soon as the hooks port listens and counts nothing: it comes before
+#   the snapshot every MicroVM resumes from.
 import json
 import os
 import select

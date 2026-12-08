@@ -91,6 +91,13 @@ export function lambdaMicrovmsMemoryDouble({
 		return zip;
 	};
 	const hostPath = (id: string, path: string) => join(vm(id).root, path);
+	/** The service's rule, found building the first real image through pi-sbx (#91). */
+	const requireReadyHook = ({ hooks }: CreateMicrovmImageRequest | UpdateMicrovmImageRequest) => {
+		const lifecycle = Object.values(hooks?.microvmHooks ?? {}).includes("ENABLED");
+		if (lifecycle && hooks?.microvmImageHooks?.ready !== "ENABLED") {
+			throw Object.assign(new Error("The ready (/ready) MicroVM image hook must be enabled when any MicroVM lifecycle hook (run, resume, suspend, or terminate) is enabled"), { name: "ValidationException" });
+		}
+	};
 
 	const microvms: LambdaMicrovmClients["microvms"] = {
 		async listManagedMicrovmImages() {
@@ -103,12 +110,14 @@ export function lambdaMicrovmsMemoryDouble({
 		async createMicrovmImage(input) {
 			// The service's limit, found building the first real image (#88).
 			if (input.name!.length > 64) throw Object.assign(new Error(`Value '${input.name}' at 'name' failed to satisfy constraint: Member must have length less than or equal to 64`), { name: "ValidationException" });
+			requireReadyHook(input);
 			const imageArn = `arn:aws:lambda:us-east-1:${ACCOUNT}:microvm-image:${input.name}`;
 			images.set(input.name!, { imageArn, name: input.name!, tags: input.tags ?? {}, versions: [{ version: "1.0", zip: zipOf(input.codeArtifact?.uri), input }] });
 			return { imageArn, imageVersion: "1.0" };
 		},
 		async updateMicrovmImage(input) {
 			const found = image(input.imageIdentifier!);
+			requireReadyHook(input);
 			const version = `${found.versions.length + 1}.0`;
 			found.versions.push({ version, zip: zipOf(input.codeArtifact?.uri), input });
 			return { imageArn: found.imageArn, imageVersion: version };
@@ -122,6 +131,8 @@ export function lambdaMicrovmsMemoryDouble({
 			return { imageArn, imageVersion, state: "SUCCESSFUL", ...(imageSettingsHidden ? {} : { cpuConfigurations, resources }) };
 		},
 		async runMicrovm({ imageIdentifier, maximumDurationInSeconds }) {
+			// Unlike the image calls, RunMicrovm takes no name (#91).
+			if (!imageIdentifier?.startsWith("arn:")) throw Object.assign(new Error("Malformed ARN - doesn't start with 'arn:'"), { name: "ValidationException" });
 			const { imageArn, versions } = image(imageIdentifier!);
 			if (!versions.length) throw Object.assign(new Error(`image ${imageIdentifier} has no active version`), { name: "ValidationException" });
 			const id = `microvm-${++next}`;
