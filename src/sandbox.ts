@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CostEstimateNotPermittedError, formatCost, type SandboxAdapter } from "./adapter.ts";
-import { requireAdapterConsent, requireCarryConsent } from "./consent.ts";
+import { requireAdapterConsent, requireCarryConsent, requireLambdaMicrovmSizeConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
 import { IdleStop } from "./idle.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
@@ -234,6 +234,7 @@ export class SandboxConnection {
 		this.setStatus(ctx, "starting");
 		const log = setupLog(ctx);
 		log(`pi-sbx · sandbox: ${old.sandboxId} no longer exists; creating a new one`, "warning");
+		await requireLambdaMicrovmSizeConsent(ctx, profile);
 		await requireCarryConsent(ctx, profile.carry);
 		const { id, optionalClis } = await openSandbox(profile, log, checkoutSource(ctx.cwd, profile));
 		// Shut down meanwhile: the new Sandbox is kept stopped, like the session's.
@@ -404,6 +405,7 @@ export class SandboxConnection {
 			return { ...handle, id: kept.sandboxId, optionalClis: kept.optionalClis ?? [] };
 		}
 		const checkout = checkoutSource(ctx.cwd, profile);
+		await requireLambdaMicrovmSizeConsent(ctx, profile);
 		await requireCarryConsent(ctx, profile.carry);
 		// Alongside the image build and the copy, never failing them.
 		const behind = behindUpstreamNotice(ctx.cwd);

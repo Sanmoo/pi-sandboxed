@@ -17,7 +17,6 @@ const CONFIG: LambdaMicrovmConfig = {
 	region: "us-east-1",
 	bucket: "pi-sbx-123456789012-us-east-1",
 	buildRoleArn: "arn:aws:iam::123456789012:role/pi-sbx-microvm-build",
-	architecture: "arm64",
 };
 
 /** A user config dir holding `config`. */

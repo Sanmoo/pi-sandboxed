@@ -164,7 +164,7 @@ async function runSetup(input: string, state: AwsState, { denied = [], config }:
 const mutating = (actions: string[]) => actions.filter((a) => /Create|Put|Update/.test(a));
 
 test("setup shows the account and region and creates nothing without confirmation", async () => {
-	for (const input of ["\nn\n", "\n", ""]) {
+	for (const input of ["n\n", "\n", ""]) {
 		const state = emptyAws();
 		const r = await runSetup(input, state);
 		assert.notEqual(r.status, 0, JSON.stringify(input));
@@ -178,7 +178,7 @@ test("setup shows the account and region and creates nothing without confirmatio
 
 test("setup creates the private bucket with a 1-day lifecycle and the build role, then saves the config", async () => {
 	const state = emptyAws();
-	const r = await runSetup("\ny\n", state);
+	const r = await runSetup("y\n", state);
 	assert.equal(r.status, 0, r.stderr);
 	const bucket = state.buckets.get(BUCKET);
 	assert.ok(bucket, "bucket created");
@@ -195,38 +195,31 @@ test("setup creates the private bucket with a 1-day lifecycle and the build role
 	assert.deepEqual(policies.flatMap((p) => p.Statement.map((s: any) => [s.Effect, [s.Action].flat(), s.Resource])), [
 		["Allow", ["s3:GetObject"], `arn:aws:s3:::${BUCKET}/*`],
 	]);
-	assert.deepEqual(r.config, { lambdaMicrovm: { region: REGION, bucket: BUCKET, buildRoleArn: ROLE_ARN, architecture: "arm64" } });
+	assert.deepEqual(r.config, { lambdaMicrovm: { region: REGION, bucket: BUCKET, buildRoleArn: ROLE_ARN } });
 });
 
-test("setup saves the chosen architecture, keeps the config's other fields and never saves credentials", async () => {
-	const r = await runSetup("x86_64\ny\n", emptyAws(), { config: { adapter: "docker", idleStopMinutes: 5 } });
+test("setup asks no architecture, drops an old one from lambdaMicrovm, keeps the config's other fields and never saves credentials", async () => {
+	const old = { region: REGION, bucket: BUCKET, buildRoleArn: ROLE_ARN, architecture: "x86_64" };
+	const r = await runSetup("y\n", emptyAws(), { config: { adapter: "docker", idleStopMinutes: 5, lambdaMicrovm: old } });
 	assert.equal(r.status, 0, r.stderr);
+	assert.doesNotMatch(r.stdout, /architecture/i);
 	assert.deepEqual(r.config, {
 		adapter: "docker",
 		idleStopMinutes: 5,
-		lambdaMicrovm: { region: REGION, bucket: BUCKET, buildRoleArn: ROLE_ARN, architecture: "x86_64" },
+		lambdaMicrovm: { region: REGION, bucket: BUCKET, buildRoleArn: ROLE_ARN },
 	});
 	assert.ok(!r.configText?.includes(KEY_ID) && !r.configText?.includes(SECRET), "no credentials in the config");
 });
 
-test("an unknown architecture is refused before anything is created", async () => {
-	const state = emptyAws();
-	const r = await runSetup("sparc\ny\n", state);
-	assert.notEqual(r.status, 0);
-	assert.match(r.stderr, /arm64.*x86_64/);
-	assert.deepEqual(mutating(r.actions), []);
-	assert.equal(r.configText, undefined);
-});
-
 test("a second run reuses the bucket and the role, fixing what is missing, without duplicates", async () => {
 	const state = emptyAws();
-	assert.equal((await runSetup("\ny\n", state)).status, 0);
+	assert.equal((await runSetup("y\n", state)).status, 0);
 	// A partial setup: lifecycle, public access block, trust and inline policy lost.
 	state.buckets.set(BUCKET, {});
 	const role = state.roles.get(ROLE)!;
 	role.trust = "{}";
 	role.policies.clear();
-	const r = await runSetup("\ny\n", state);
+	const r = await runSetup("y\n", state);
 	assert.equal(r.status, 0, r.stderr);
 	assert.ok(!r.actions.includes("s3:CreateBucket") && !r.actions.includes("iam:CreateRole"), "nothing created twice");
 	assert.equal(state.buckets.size, 1);
@@ -239,7 +232,7 @@ test("a second run reuses the bucket and the role, fixing what is missing, witho
 });
 
 test("without iam:SimulatePrincipalPolicy, setup prints the whole minimal policy and says it could not check", async () => {
-	const r = await runSetup("\ny\n", emptyAws(), { denied: ["iam:SimulatePrincipalPolicy"] });
+	const r = await runSetup("y\n", emptyAws(), { denied: ["iam:SimulatePrincipalPolicy"] });
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /iam:SimulatePrincipalPolicy/);
 	const policy = printedPolicy(r.stdout);
@@ -251,7 +244,7 @@ test("without iam:SimulatePrincipalPolicy, setup prints the whole minimal policy
 });
 
 test("a missing permission of the minimal policy is named and printed as JSON, alone", async () => {
-	const r = await runSetup("\ny\n", emptyAws(), { denied: ["lambda:RunMicrovm", "s3:DeleteObject"] });
+	const r = await runSetup("y\n", emptyAws(), { denied: ["lambda:RunMicrovm", "s3:DeleteObject"] });
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /lambda:RunMicrovm/);
 	const actions = printedPolicy(r.stdout).Statement.flatMap((s: any) => [s.Action].flat());
@@ -259,14 +252,14 @@ test("a missing permission of the minimal policy is named and printed as JSON, a
 });
 
 test("with every permission, setup says so and prints no policy", async () => {
-	const r = await runSetup("\ny\n", emptyAws());
+	const r = await runSetup("y\n", emptyAws());
 	assert.equal(r.status, 0, r.stderr);
 	assert.doesNotMatch(r.stdout, /"Statement"/);
 });
 
 test("a setup step without permission is named with the minimal policy as JSON, and nothing is saved", async () => {
 	for (const step of ["s3:CreateBucket", "iam:CreateRole"]) {
-		const r = await runSetup("\ny\n", emptyAws(), { denied: [step] });
+		const r = await runSetup("y\n", emptyAws(), { denied: [step] });
 		assert.notEqual(r.status, 0);
 		assert.match(r.stderr, new RegExp(`missing permission ${step}`));
 		const statements = printedPolicy(r.stderr).Statement;

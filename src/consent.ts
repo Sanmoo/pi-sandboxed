@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { BASELINE_MIB } from "./adapter.ts";
 import { configDir } from "./config.ts";
 import { repositoryRoot } from "./environment.ts";
 import { isObject, type ResolvedProfile } from "./profile.ts";
@@ -34,6 +35,23 @@ export async function requireCarryConsent(ctx: ExtensionContext, carry: string[]
 		`carry:${JSON.stringify(paths)}`,
 		`the carry list ${paths.join(", ")}`,
 		"These ignored files are copied into every new Sandbox, which may be remote.",
+		allowedBefore,
+	);
+}
+
+/** Asks before a new lambda-microvm Sandbox is larger, so costlier, than the baseline; an allowed size covers smaller ones (#89). */
+export async function requireLambdaMicrovmSizeConsent(ctx: ExtensionContext, profile: ResolvedProfile): Promise<void> {
+	const memoryMiB = profile.image?.memoryMiB;
+	if (profile.adapterName !== "lambda-microvm" || !memoryMiB || memoryMiB <= BASELINE_MIB) return;
+	const prefix = "size:lambda-microvm:";
+	const allowedBefore = (saved: Record<string, boolean>) =>
+		Object.entries(saved).some(([subject, allowed]) => allowed && subject.startsWith(prefix) && Number(subject.slice(prefix.length)) >= memoryMiB);
+	const multiple = memoryMiB / BASELINE_MIB;
+	await requireConsent(
+		ctx,
+		`${prefix}${memoryMiB}`,
+		`a ${memoryMiB} MiB lambda-microvm Sandbox (${multiple} vCPUs, ${multiple}x the baseline price)`,
+		`Profile "${profile.name}" sets "memoryMiB", billed to your AWS account at ${multiple} times the ${BASELINE_MIB} MiB baseline.`,
 		allowedBefore,
 	);
 }

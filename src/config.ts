@@ -31,7 +31,6 @@ export interface LambdaMicrovmConfig {
 	bucket: string;
 	/** Role the service assumes to read the build zip. */
 	buildRoleArn: string;
-	architecture: "arm64" | "x86_64";
 }
 
 /** Reads `config.json` from the config dir; a missing file is an empty config. */

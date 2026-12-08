@@ -17,15 +17,19 @@ A directory holding a Dockerfile, the whole build context of a Sandbox image: on
 _Avoid_: devcontainer, image definition
 
 **Sandbox profile**:
-A named choice of Sandbox adapter and Sandbox environment, and of what a new Sandbox receives besides the checkout, declared by a repository, one of which is its default.
+A named choice of Sandbox adapter and Sandbox environment, of what a new Sandbox receives besides the checkout, and of its image settings, declared by a repository, one of which is its default.
 _Avoid_: preset, mode, config
+
+**Image settings**:
+What a Sandbox profile sets about its image beyond the Sandbox environment, part of the Environment key; only `lambda-microvm` has them: the architecture (`arm64` by default) and the memory size (2048 MiB by default).
+_Avoid_: instance type, machine size
 
 **Implicit profile**:
 The unnamed Sandbox profile a session gets without a declared one: in a repository without `.pi-sbx/config.json` (the user's adapter and default environment), or with an ad hoc `--adapter` (that adapter with the default profile's environment).
 _Avoid_: default profile (that one is declared)
 
 **Environment key**:
-The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter.
+The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter, followed by the Sandbox profile's image settings for the adapter that has them (`lambda-microvm`: architecture and memory).
 _Avoid_: image tag, cache key
 
 **Contract**:
