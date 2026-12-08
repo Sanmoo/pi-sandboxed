@@ -7,7 +7,6 @@ import type { BucketLocationConstraint } from "@aws-sdk/client-s3";
 import { configDir, type LambdaMicrovmConfig, readConfig } from "./config.ts";
 
 const ROLE_NAME = "pi-sbx-microvm-build";
-const ARCHITECTURES = ["arm64", "x86_64"];
 
 /** What the host identity needs at run time (ADR-0008), by resource. */
 function minimalStatements(bucket: string, roleArn: string): { Action: string[]; Resource: string }[] {
@@ -51,7 +50,8 @@ function principalArn(callerArn: string): string {
 }
 
 export async function lambdaMicrovmSetup(): Promise<number> {
-	const config = readConfig();
+	// An invalid config fails here, before anything is created.
+	readConfig();
 	// Loaded on first use, so other commands never pay for the AWS SDK.
 	const [{ STSClient, GetCallerIdentityCommand }, s3sdk, iamsdk] = await Promise.all([
 		import("@aws-sdk/client-sts"),
@@ -72,9 +72,6 @@ export async function lambdaMicrovmSetup(): Promise<number> {
 		return done ? undefined : String(value).trim();
 	};
 	try {
-		const current = config.lambdaMicrovm?.architecture ?? "arm64";
-		const architecture = (await ask(`Architecture (${ARCHITECTURES.join(" or ")}) [${current}]: `)) || current;
-		if (!ARCHITECTURES.includes(architecture)) throw new Error(`unknown architecture "${architecture}"; expected arm64 or x86_64`);
 		const bucket = `pi-sbx-${account}-${region}`;
 		// The role's ARN before it exists (setup creates it without a path), for the policy a denial prints.
 		const plannedRoleArn = `arn:${identity.Arn!.split(":")[1]}:iam::${account}:role/${ROLE_NAME}`;
@@ -192,7 +189,8 @@ export async function lambdaMicrovmSetup(): Promise<number> {
 			console.log(policyJson(statements));
 		}
 
-		const lambdaMicrovm: LambdaMicrovmConfig = { region, bucket, buildRoleArn: roleArn, architecture: architecture as LambdaMicrovmConfig["architecture"] };
+		// The whole block is replaced: an old `architecture` (now the profile's, #88) goes with it.
+		const lambdaMicrovm: LambdaMicrovmConfig = { region, bucket, buildRoleArn: roleArn };
 		const file = join(configDir(), "config.json");
 		mkdirSync(configDir(), { recursive: true });
 		// Written aside and renamed over the old file, so a failure never leaves it half written.

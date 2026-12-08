@@ -28,7 +28,6 @@ const CONFIG: LambdaMicrovmConfig = {
 	region: "us-east-1",
 	bucket: "pi-sbx-123456789012-us-east-1",
 	buildRoleArn: "arn:aws:iam::123456789012:role/pi-sbx-microvm-build",
-	architecture: "arm64",
 };
 const BASE_IMAGE_ARN = "arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1";
 
@@ -322,13 +321,13 @@ test("ensureImage builds from a zip of the environment directory, the runner and
 
 test("ensureImage reuses a built image, and a rebuild makes a new version of it", async () => {
 	const double = sdkDouble();
-	const adapter = createLambdaMicrovmAdapter({ config: () => ({ ...CONFIG, architecture: "x86_64" }), clients: double.clients });
+	const adapter = createLambdaMicrovmAdapter({ config: () => CONFIG, clients: double.clients });
 	const env = environment();
-	const image = await adapter.ensureImage(env, "key1", () => {});
-	assert.equal(await adapter.ensureImage(env, "key1", () => {}), image);
+	const image = await adapter.ensureImage(env, "key1", () => {}, { image: { architecture: "x86_64" } });
+	assert.equal(await adapter.ensureImage(env, "key1", () => {}, { image: { architecture: "x86_64" } }), image);
 	assert.equal(double.images.get(image)!.versions.length, 1, "not rebuilt");
 
-	assert.equal(await adapter.ensureImage(env, "key1", () => {}, { rebuild: true }), image);
+	assert.equal(await adapter.ensureImage(env, "key1", () => {}, { rebuild: true, image: { architecture: "x86_64" } }), image);
 	const versions = double.images.get(image)!.versions;
 	assert.equal(versions.length, 2);
 	assert.deepEqual(versions[1].input.cpuConfigurations, [{ architecture: "X86_64" }]);

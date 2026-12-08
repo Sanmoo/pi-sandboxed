@@ -7,6 +7,11 @@ export interface SandboxEnvironment {
 	dir: string;
 }
 
+/** A Sandbox profile's settings for its image, read by the lambda-microvm adapter only (validation keeps them off the others). */
+export interface ImageSettings {
+	architecture: "arm64" | "x86_64";
+}
+
 export type SandboxState = "running" | "stopped";
 
 export interface SandboxInfo {
@@ -44,13 +49,14 @@ export interface SandboxAdapter {
 	readonly contract?: readonly string[];
 	/**
 	 * Ensures the image for an Environment key exists, building it if missing (or always, with
-	 * `rebuild`, picking up a newer base image); returns its reference.
+	 * `rebuild`, picking up a newer base image); returns its reference. `image` is the profile's image settings, for the
+	 * adapters that have them.
 	 */
 	ensureImage(
 		environment: SandboxEnvironment,
 		key: string,
 		log: (line: string) => void,
-		options?: { rebuild?: boolean },
+		options?: { rebuild?: boolean; image?: ImageSettings },
 	): Promise<string>;
 	/**
 	 * Creates and starts a Sandbox from an image; returns its id. `idleStopMinutes` (undefined: the adapter's default)

@@ -25,7 +25,7 @@ import type {
 } from "@aws-sdk/client-lambda-microvms";
 import type { GetProductsRequest, GetProductsResponse } from "@aws-sdk/client-pricing";
 import type { DeleteObjectRequest, PutObjectCommandInput } from "@aws-sdk/client-s3";
-import { CostEstimateNotPermittedError, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
+import { CostEstimateNotPermittedError, type ImageSettings, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
 import { configDir, type LambdaMicrovmConfig, readConfig } from "../config.ts";
 import { DEFAULT_IDLE_STOP_MINUTES, WORKSPACE } from "../sandbox.ts";
 import { zip } from "../zip.ts";
@@ -37,8 +37,9 @@ export const RUNNER_SOURCE = fileURLToPath(new URL("./lambda-microvm-runner.py",
 export const RUNNER_PORT = 8080;
 /** Port of the runner's MicroVM lifecycle hooks. */
 export const HOOKS_PORT = 9000;
-/** Images are named `pi-sbx-<Environment key>`; `list` finds the adapter's MicroVMs through them. */
+/** Images are named `pi-sbx-<Environment key>`, its hash shortened; `list` finds the adapter's MicroVMs through them. */
 export const IMAGE_PREFIX = "pi-sbx-";
+const IMAGE_HASH_CHARS = 24;
 /** Reserved path in the build zip for the adapter's files. */
 const RUNNER_DIR = ".pi-sbx-runner";
 const RUNNER_PATH = `/${RUNNER_DIR}/runner.py`;
@@ -46,7 +47,7 @@ const RUNNER_PATH = `/${RUNNER_DIR}/runner.py`;
 const MAXIMUM_DURATION_SECONDS = 8 * 60 * 60;
 /** How long a suspended MicroVM is kept before the service terminates it: as long as it may live anyway. */
 const SUSPENDED_DURATION_SECONDS = MAXIMUM_DURATION_SECONDS;
-/** The service's managed base image the build runs on; the spike used it on both architectures. */
+/** The service's managed base image the build runs on; its default version (4.2 in 2026-12) serves both architectures (ADR-0012). */
 const BASE_IMAGE = /:al2023-1$/;
 const BUILD_POLL_MS = 5_000;
 /** A build takes about 100 s (spike #60); this bounds a stuck one. */
@@ -54,6 +55,9 @@ const BUILD_TIMEOUT_MS = 15 * 60_000;
 /** The service caps auth tokens at an hour; a new one is fetched a while before that. */
 const TOKEN_MINUTES = 60;
 const TOKEN_REFRESH_MS = 50 * 60_000;
+type Architecture = ImageSettings["architecture"];
+/** The image settings of a profile that sets none (the implicit profile, an ad hoc `--adapter`). */
+const DEFAULT_IMAGE: ImageSettings = { architecture: "arm64" };
 /** The baseline a MicroVM is billed for (ADR-0008: $0.126/h on arm64 in us-east-1 is 1 vCPU plus 2 GB). */
 const BASELINE_VCPUS = 1;
 const BASELINE_GB = 2;
@@ -76,9 +80,20 @@ export interface MicrovmsClient {
 	}>;
 	createMicrovmImage(input: CreateMicrovmImageRequest): Promise<{ imageArn?: string; imageVersion?: string }>;
 	updateMicrovmImage(input: UpdateMicrovmImageRequest): Promise<{ imageArn?: string; imageVersion?: string }>;
-	getMicrovmImageVersion(input: GetMicrovmImageVersionInput): Promise<{ state?: string; stateReason?: string }>;
+	getMicrovmImageVersion(input: GetMicrovmImageVersionInput): Promise<{
+		state?: string;
+		stateReason?: string;
+		cpuConfigurations?: { architecture?: string }[];
+	}>;
 	runMicrovm(input: RunMicrovmRequest): Promise<{ microvmId?: string }>;
-	getMicrovm(input: GetMicrovmRequest): Promise<{ state?: string; endpoint?: string; startedAt?: Date; maximumDurationInSeconds?: number }>;
+	getMicrovm(input: GetMicrovmRequest): Promise<{
+		state?: string;
+		endpoint?: string;
+		imageArn?: string;
+		imageVersion?: string;
+		startedAt?: Date;
+		maximumDurationInSeconds?: number;
+	}>;
 	createMicrovmAuthToken(input: CreateMicrovmAuthTokenRequest): Promise<{ authToken?: Record<string, string> }>;
 	suspendMicrovm(input: SuspendMicrovmRequest): Promise<unknown>;
 	resumeMicrovm(input: ResumeMicrovmRequest): Promise<unknown>;
@@ -225,16 +240,28 @@ export function createLambdaMicrovmAdapter({
 		}
 		throw new Error(`the Price List API has no price for ${group} in ${region}`);
 	};
-	/** The architecture's list prices, fetched once (a failure is forgotten, so the next estimate asks again). */
-	let prices: Promise<number[]> | undefined;
-	const listPrices = () => {
-		const arm = config().architecture === "x86_64" ? "" : "-ARM";
+	/** Each architecture's list prices, fetched once (a failure is forgotten, so the next estimate asks again). */
+	const prices = new Map<Architecture, Promise<number[]>>();
+	const listPrices = (architecture: Architecture) => {
+		const arm = architecture === "x86_64" ? "" : "-ARM";
 		// The `group` names of the AWSLambda offer file (checked against its us-east-1 edition, 2026-12).
 		const groups = [`vCPU-Second${arm}`, `Memory-GB-Second${arm}`, "Snapshot-Read-GB", "Snapshot-Write-GB"];
-		return (prices ??= Promise.all(groups.map((group) => listPrice(`AWS-Lambda-MicroVM-${group}`))).catch((error) => {
-			prices = undefined;
-			throw error;
-		}));
+		let cached = prices.get(architecture);
+		if (!cached) {
+			cached = Promise.all(groups.map((group) => listPrice(`AWS-Lambda-MicroVM-${group}`)));
+			prices.set(architecture, cached);
+			cached.catch(() => prices.delete(architecture));
+		}
+		return cached;
+	};
+	/** MicroVM `id`'s architecture, from its image version, else from its image's name (`…-<architecture>`, the Environment key). */
+	const architectureOf = async (id: string): Promise<Architecture> => {
+		const client = await microvms();
+		const { imageArn = "", imageVersion } = await client.getMicrovm({ microvmIdentifier: id });
+		const { cpuConfigurations } = await client.getMicrovmImageVersion({ imageIdentifier: imageArn, imageVersion }).catch(() => ({ cpuConfigurations: undefined }));
+		const cpu = cpuConfigurations?.[0]?.architecture;
+		if (cpu) return cpu === "X86_64" ? "x86_64" : "arm64";
+		return /-x86_64(?:-|$)/.test(imageArn) ? "x86_64" : "arm64";
 	};
 
 	/** Endpoint and request headers of each MicroVM, with the time its auth token is renewed. */
@@ -276,10 +303,11 @@ export function createLambdaMicrovmAdapter({
 		name: "lambda-microvm",
 		contract: ["python3"],
 
-		async ensureImage(environment, key, log, { rebuild = false } = {}) {
-			const { bucket, buildRoleArn, architecture } = config();
+		async ensureImage(environment, key, log, { rebuild = false, image: { architecture } = DEFAULT_IMAGE } = {}) {
+			const { bucket, buildRoleArn } = config();
 			const client = await microvms();
-			const name = `${imagePrefix}${key}`;
+			// The service caps image names at 64 characters (#88): 96 bits of the hash still tell environments apart.
+			const name = `${imagePrefix}${key.replace(/^[0-9a-f]{64}/, (hash) => hash.slice(0, IMAGE_HASH_CHARS))}`;
 			let existing: { imageArn?: string; latestActiveImageVersion?: string } | undefined;
 			for await (const image of ownImages(name)) if (image.name === name) existing = image;
 			// shortcut: an image another session is still building is built again (a new version) instead of awaited; poll its
@@ -425,8 +453,8 @@ export function createLambdaMicrovmAdapter({
 		},
 
 		async costEstimate(id) {
-			// Prices first: a missing permission is reported even while the MicroVM cannot be reached.
-			const [vcpuSecond, gbSecond, snapshotRead, snapshotWrite] = await listPrices();
+			// Prices before usage: a missing permission is reported even while the runner cannot be reached.
+			const [vcpuSecond, gbSecond, snapshotRead, snapshotWrite] = await listPrices(await architectureOf(id));
 			// What the runner's hooks counted; a suspended MicroVM does not answer, and the last figure stays shown.
 			const { seconds, starts, suspends } = (await (await request(id, "/usage")).json()) as { seconds: number; starts: number; suspends: number };
 			return seconds * (BASELINE_VCPUS * vcpuSecond + BASELINE_GB * gbSecond) + SNAPSHOT_GB * (starts * snapshotRead + suspends * snapshotWrite);

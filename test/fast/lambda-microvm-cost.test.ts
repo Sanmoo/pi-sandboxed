@@ -18,16 +18,15 @@ const CONFIG: LambdaMicrovmConfig = {
 	region: "us-east-1",
 	bucket: "pi-sbx-123456789012-us-east-1",
 	buildRoleArn: "arn:aws:iam::123456789012:role/pi-sbx-microvm-build",
-	architecture: "arm64",
 };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-/** The adapter over `double` with a MicroVM created, under `config`. */
-async function microvm(double: ReturnType<typeof lambdaMicrovmsMemoryDouble>, config = CONFIG) {
-	const adapter = createLambdaMicrovmAdapter({ config: () => config, clients: double.clients, fetch: double.fetch });
+/** The adapter over `double` with a MicroVM of `architecture` created. */
+async function microvm(double: ReturnType<typeof lambdaMicrovmsMemoryDouble>, architecture: "arm64" | "x86_64" = "arm64") {
+	const adapter = createLambdaMicrovmAdapter({ config: () => CONFIG, clients: double.clients, fetch: double.fetch });
 	const dir = tempDir("lm-env");
 	writeFileSync(join(dir, "Dockerfile"), "FROM alpine:3.22\n");
-	const id = await adapter.create(await adapter.ensureImage({ dir }, "key", () => {}));
+	const id = await adapter.create(await adapter.ensureImage({ dir }, `key-${architecture}`, () => {}, { image: { architecture } }));
 	return { adapter, id };
 }
 
@@ -36,7 +35,7 @@ test("the Cost estimate is the seconds on at the architecture's list price, plus
 	try {
 		for (const [architecture, expected] of [["arm64", 0.2029326272], ["x86_64", 0.2368170872]] as const) {
 			const double = lambdaMicrovmsMemoryDouble();
-			const { adapter, id } = await microvm(double, { ...CONFIG, architecture });
+			const { adapter, id } = await microvm(double, architecture);
 			mock.timers.tick(HOUR);
 			await adapter.stop(id);
 			mock.timers.tick(2 * HOUR);

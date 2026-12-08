@@ -3,7 +3,8 @@
 // temporary directory standing in for its `/`, and its endpoint serves the runner's API (exec, send, receive) with
 // commands run on the host by bash, so they must use paths relative to their cwd to stay inside it (as with the
 // temp-dir adapter). A MicroVM counts the time it runs, by `Date.now`, as the runner does through its hooks. The Price
-// List API answers with the us-east-1 list prices of spike #60. Every client call is recorded in `calls`.
+// List API answers with the us-east-1 list prices of spike #60, for both architectures. An image version keeps the CPU
+// configuration and resources it was built with and returns them when looked up. Every client call is recorded in `calls`.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
@@ -31,6 +32,8 @@ export interface MemoryImage {
 export interface MemoryVm {
 	id: string;
 	imageArn: string;
+	/** The image version it was run from. */
+	imageVersion: string;
 	state: string;
 	/** Host directory standing in for the MicroVM's `/`. */
 	root: string;
@@ -54,7 +57,14 @@ const PRICES: Record<string, string> = {
 	"AWS-Lambda-MicroVM-Snapshot-Write-GB": "0.0037977138",
 };
 
-export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingDenied?: boolean } = {}) {
+export function lambdaMicrovmsMemoryDouble({
+	pricingDenied = false,
+	imageSettingsHidden = false,
+}: {
+	pricingDenied?: boolean;
+	/** The image version lookup leaves out the CPU configuration and resources, as a service answer might. */
+	imageSettingsHidden?: boolean;
+} = {}) {
 	const objects = new Map<string, Buffer>();
 	const images = new Map<string, MemoryImage>();
 	const vms = new Map<string, MemoryVm>();
@@ -91,6 +101,8 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 			return { items: items.map((i) => ({ imageArn: i.imageArn, name: i.name, latestActiveImageVersion: i.versions.at(-1)?.version })) };
 		},
 		async createMicrovmImage(input) {
+			// The service's limit, found building the first real image (#88).
+			if (input.name!.length > 64) throw Object.assign(new Error(`Value '${input.name}' at 'name' failed to satisfy constraint: Member must have length less than or equal to 64`), { name: "ValidationException" });
 			const imageArn = `arn:aws:lambda:us-east-1:${ACCOUNT}:microvm-image:${input.name}`;
 			images.set(input.name!, { imageArn, name: input.name!, tags: input.tags ?? {}, versions: [{ version: "1.0", zip: zipOf(input.codeArtifact?.uri), input }] });
 			return { imageArn, imageVersion: "1.0" };
@@ -101,9 +113,12 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 			found.versions.push({ version, zip: zipOf(input.codeArtifact?.uri), input });
 			return { imageArn: found.imageArn, imageVersion: version };
 		},
-		async getMicrovmImageVersion({ imageIdentifier }) {
-			image(imageIdentifier!);
-			return { state: "SUCCESSFUL" };
+		async getMicrovmImageVersion({ imageIdentifier, imageVersion }) {
+			const { imageArn, versions } = image(imageIdentifier!);
+			const found = versions.find((v) => v.version === imageVersion);
+			if (!found) throw notFound(`version ${imageVersion} of image ${imageIdentifier}`);
+			const { cpuConfigurations, resources } = found.input;
+			return { imageArn, imageVersion, state: "SUCCESSFUL", ...(imageSettingsHidden ? {} : { cpuConfigurations, resources }) };
 		},
 		async runMicrovm({ imageIdentifier, maximumDurationInSeconds }) {
 			const { imageArn, versions } = image(imageIdentifier!);
@@ -113,12 +128,12 @@ export function lambdaMicrovmsMemoryDouble({ pricingDenied = false }: { pricingD
 			// The adapter's layer creates the workspace in the image.
 			mkdirSync(join(root, "workspace"));
 			const usage = { seconds: 0, since: Date.now(), starts: 1, suspends: 0 };
-			vms.set(id, { id, imageArn, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, proxyTokens: new Set(), startedAt: hooks.startedAt(), maximumDurationInSeconds, usage });
+			vms.set(id, { id, imageArn, imageVersion: versions.at(-1)!.version, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, proxyTokens: new Set(), startedAt: hooks.startedAt(), maximumDurationInSeconds, usage });
 			return { microvmId: id };
 		},
 		async getMicrovm({ microvmIdentifier }) {
-			const { id, state, endpoint, startedAt, maximumDurationInSeconds } = vm(microvmIdentifier!);
-			return { microvmId: id, state, endpoint, startedAt, maximumDurationInSeconds };
+			const { id, imageArn, imageVersion, state, endpoint, startedAt, maximumDurationInSeconds } = vm(microvmIdentifier!);
+			return { microvmId: id, imageArn, imageVersion, state, endpoint, startedAt, maximumDurationInSeconds };
 		},
 		async createMicrovmAuthToken({ microvmIdentifier }) {
 			const { proxyTokens } = vm(microvmIdentifier!);

@@ -2,11 +2,14 @@
 // project's `.pi-sbx/config.json` and the user config (ADR-0006).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SandboxAdapter, SandboxEnvironment } from "./adapter.ts";
+import type { ImageSettings, SandboxAdapter, SandboxEnvironment } from "./adapter.ts";
 import { carryPostCopyError, readConfig } from "./config.ts";
 import { type EnvironmentSource, fallbackEnvironment, repositoryRoot } from "./environment.ts";
 
 export const DEFAULT_ADAPTER = "docker";
+/** The only adapter whose profiles have image settings (`architecture`). */
+const IMAGE_SETTINGS_ADAPTER = "lambda-microvm";
+const ARCHITECTURES = ["arm64", "x86_64"];
 
 /** What the user typed on `pi-sbx`: `-P`/`--profile` and `--adapter` (never both), and `--recreate`. */
 export interface ProfileRequest {
@@ -26,6 +29,8 @@ export interface ProjectProfile {
 	carry?: string[];
 	/** Replaces the project's top-level `postCopy`; `""` runs none (ADR-0011). */
 	postCopy?: string;
+	/** The MicroVM's architecture (default arm64); lambda-microvm profiles only. */
+	architecture?: ImageSettings["architecture"];
 }
 
 /** The project's `.pi-sbx/config.json`. */
@@ -51,6 +56,8 @@ export interface ResolvedProfile {
 	/** The project config's top-level `carry` plus the profile's, and the profile's `postCopy` or else the top-level one. */
 	carry?: string[];
 	postCopy?: string;
+	/** The image settings, for the adapter that has them (lambda-microvm); the defaults unless the profile sets them. */
+	image?: ImageSettings;
 	/** What the project config sets that is ignored, to show the user. */
 	warnings?: string[];
 }
@@ -82,10 +89,10 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
 	const { environment } = profile;
 	// A cloned repository must not point the adapter at someone else's AWS resources (#35).
-	const warnings =
+	const ignored =
 		"lambdaMicrovm" in project
 			? [`.pi-sbx/config.json sets "lambdaMicrovm", which is ignored: the lambda-microvm adapter reads it only from your user config (pi-sbx lambda-microvm-setup)`]
-			: undefined;
+			: [];
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile: only the top-level carry and postCopy.
 	const choice =
 		request.adapter !== undefined
@@ -96,8 +103,11 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 					idleStopMinutes: profile.idleStopMinutes,
 					carry: [...new Set([...(project.carry ?? []), ...(profile.carry ?? [])])],
 					postCopy: profile.postCopy ?? project.postCopy,
+					architecture: profile.architecture,
 				};
-	return { ...completeProfile({ ...choice, environment, adapters, dir }), warnings };
+	const resolved = completeProfile({ ...choice, environment, adapters, dir });
+	const warnings = [...ignored, ...(resolved.warnings ?? [])];
+	return { ...resolved, warnings: warnings.length ? warnings : undefined };
 }
 
 interface ProfileChoice {
@@ -109,22 +119,32 @@ interface ProfileChoice {
 	idleStopMinutes?: number;
 	carry?: string[];
 	postCopy?: string;
+	/** The profile's own; without it, the default. */
+	architecture?: ImageSettings["architecture"];
 	adapters: Record<string, SandboxAdapter>;
 	/** The repository's `.pi-sbx/`. */
 	dir: string;
 }
 
 /** Turns the chosen adapter, environment and settings into a ResolvedProfile: looks up the adapter, its idleStopMinutes and the environment's Dockerfile. */
-function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, adapters, dir }: ProfileChoice): ResolvedProfile {
+function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, architecture = "arm64", adapters, dir }: ProfileChoice): ResolvedProfile {
 	const adapter = adapters[adapterName];
 	if (!adapter) throw new Error(`unknown Sandbox adapter "${adapterName}"; expected one of: ${Object.keys(adapters).join(", ")}`);
 	const idleStopMinutes = adapter.keepAlive ? (profileIdleStopMinutes ?? globalIdleStopMinutes()) : undefined;
-	if (environment === undefined) return { name, adapterName, adapter, idleStopMinutes, carry, postCopy, ...fallbackEnvironment(adapter.contract) };
+	const image = adapterName === IMAGE_SETTINGS_ADAPTER ? { architecture } : undefined;
+	// The architecture moved from the user config to the profile (#88).
+	const userBlock = image && readConfig().lambdaMicrovm;
+	const warnings =
+		userBlock && "architecture" in userBlock
+			? [`your pi-sbx config sets "lambdaMicrovm.architecture", which is ignored: the architecture belongs to the Sandbox profile ("architecture" in .pi-sbx/config.json); run pi-sbx lambda-microvm-setup to drop it`]
+			: undefined;
+	const resolved = { name, adapterName, adapter, idleStopMinutes, carry, postCopy, image, warnings };
+	if (environment === undefined) return { ...resolved, ...fallbackEnvironment(adapter.contract) };
 	const environmentDir = join(dir, environment);
 	if (!existsSync(join(environmentDir, "Dockerfile"))) {
 		throw new Error(`Sandbox environment "${environment}" has no Dockerfile: create ${join(environmentDir, "Dockerfile")}`);
 	}
-	return { name, adapterName, adapter, environment: { dir: environmentDir }, source: "project", idleStopMinutes, carry, postCopy };
+	return { ...resolved, environment: { dir: environmentDir }, source: "project" };
 }
 
 /** The user config's `idleStopMinutes`, read only for adapters that use it, as before profiles. */
@@ -162,6 +182,12 @@ function readProjectConfig(file: string, adapterNames: string[]): ProjectConfig 
 		}
 		if (profile.idleStopMinutes !== undefined && !isPositiveNumber(profile.idleStopMinutes)) {
 			throw invalid(`profile "${name}": "idleStopMinutes" must be a positive number of minutes, got ${JSON.stringify(profile.idleStopMinutes)}`);
+		}
+		if (profile.architecture !== undefined) {
+			if (profile.adapter !== IMAGE_SETTINGS_ADAPTER) throw invalid(`profile "${name}": "architecture" is for the ${IMAGE_SETTINGS_ADAPTER} adapter only`);
+			if (!ARCHITECTURES.includes(profile.architecture as string)) {
+				throw invalid(`profile "${name}": "architecture" must be ${ARCHITECTURES.join(" or ")}, got ${JSON.stringify(profile.architecture)}`);
+			}
 		}
 		const profileCarryPostCopy = carryPostCopyError(profile);
 		if (profileCarryPostCopy) throw invalid(`profile "${name}": ${profileCarryPostCopy}`);
