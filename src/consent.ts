@@ -38,6 +38,26 @@ export async function requireCarryConsent(ctx: ExtensionContext, carry: string[]
 	);
 }
 
+/** The lambda-microvm baseline every size is a multiple of: 1 vCPU and 2048 MiB. */
+const BASELINE_MIB = 2048;
+
+/** Asks before a new Sandbox is larger, so costlier, than the baseline; an allowed size covers smaller ones (#89). */
+export async function requireSizeConsent(ctx: ExtensionContext, profile: ResolvedProfile): Promise<void> {
+	const memoryMiB = profile.image?.memoryMiB;
+	if (!memoryMiB || memoryMiB <= BASELINE_MIB) return;
+	const prefix = `size:${profile.adapterName}:`;
+	const allowedBefore = (saved: Record<string, boolean>) =>
+		Object.entries(saved).some(([subject, allowed]) => allowed && subject.startsWith(prefix) && Number(subject.slice(prefix.length)) >= memoryMiB);
+	const multiple = memoryMiB / BASELINE_MIB;
+	await requireConsent(
+		ctx,
+		`${prefix}${memoryMiB}`,
+		`a ${memoryMiB} MiB ${profile.adapterName} Sandbox (${multiple} vCPUs, ${multiple}x the baseline price)`,
+		`Profile "${profile.name}" sets "memoryMiB", billed to your AWS account at ${multiple} times the ${BASELINE_MIB} MiB baseline.`,
+		allowedBefore,
+	);
+}
+
 /** The paths of a saved `carry:[...]` subject; none when it was edited into something else. */
 function carriedIn(subject: string): unknown[] {
 	try {

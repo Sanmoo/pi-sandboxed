@@ -26,7 +26,7 @@ async function microvm(double: ReturnType<typeof lambdaMicrovmsMemoryDouble>, ar
 	const adapter = createLambdaMicrovmAdapter({ config: () => CONFIG, clients: double.clients, fetch: double.fetch });
 	const dir = tempDir("lm-env");
 	writeFileSync(join(dir, "Dockerfile"), "FROM alpine:3.22\n");
-	const id = await adapter.create(await adapter.ensureImage({ dir }, `key-${architecture}`, () => {}, { image: { architecture } }));
+	const id = await adapter.create(await adapter.ensureImage({ dir }, `key-${architecture}`, () => {}, { image: { architecture, memoryMiB: 2048 } }));
 	return { adapter, id };
 }
 

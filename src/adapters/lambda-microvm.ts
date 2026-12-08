@@ -57,13 +57,11 @@ const TOKEN_MINUTES = 60;
 const TOKEN_REFRESH_MS = 50 * 60_000;
 type Architecture = ImageSettings["architecture"];
 /** The image settings of a profile that sets none (the implicit profile, an ad hoc `--adapter`). */
-const DEFAULT_IMAGE: ImageSettings = { architecture: "arm64" };
-/** The baseline a MicroVM is billed for (ADR-0008: $0.126/h on arm64 in us-east-1 is 1 vCPU plus 2 GB). */
-const BASELINE_VCPUS = 1;
-const BASELINE_GB = 2;
+const DEFAULT_IMAGE: ImageSettings = { architecture: "arm64", memoryMiB: 2048 };
+/** A MicroVM is billed for its baseline memory plus 1 vCPU per 2048 MiB of it (ADR-0008: $0.126/h on arm64 in us-east-1 for 2048 MiB). */
+const MIB_PER_VCPU = 2048;
 // shortcut: a snapshot is billed by the memory and disk it holds, which no API gives; the baseline memory stands in for
 // it, and snapshot storage (about $0.0001/GB-hour) is left out. Upgrade if estimates drift from the bill.
-const SNAPSHOT_GB = BASELINE_GB;
 /** The Price List API is served from us-east-1 only (among a few), whatever region the MicroVMs run in. */
 const PRICING_REGION = "us-east-1";
 /** keepAlive pings per idle interval: a ping every 60 s kept a 120 s idle policy from suspending (spike #60). */
@@ -84,6 +82,7 @@ export interface MicrovmsClient {
 		state?: string;
 		stateReason?: string;
 		cpuConfigurations?: { architecture?: string }[];
+		resources?: { minimumMemoryInMiB?: number }[];
 	}>;
 	runMicrovm(input: RunMicrovmRequest): Promise<{ microvmId?: string }>;
 	getMicrovm(input: GetMicrovmRequest): Promise<{
@@ -254,14 +253,19 @@ export function createLambdaMicrovmAdapter({
 		}
 		return cached;
 	};
-	/** MicroVM `id`'s architecture, from its image version, else from its image's name (`…-<architecture>`, the Environment key). */
-	const architectureOf = async (id: string): Promise<Architecture> => {
+	/**
+	 * MicroVM `id`'s architecture and memory, from its image version, else from its image's name
+	 * (`…-<architecture>-<memoryMiB>`, the Environment key); an image named before #89 is 2048 MiB.
+	 */
+	const imageSettingsOf = async (id: string): Promise<{ architecture: Architecture; memoryMiB: number }> => {
 		const client = await microvms();
 		const { imageArn = "", imageVersion } = await client.getMicrovm({ microvmIdentifier: id });
-		const { cpuConfigurations } = await client.getMicrovmImageVersion({ imageIdentifier: imageArn, imageVersion }).catch(() => ({ cpuConfigurations: undefined }));
-		const cpu = cpuConfigurations?.[0]?.architecture;
-		if (cpu) return cpu === "X86_64" ? "x86_64" : "arm64";
-		return /-x86_64(?:-|$)/.test(imageArn) ? "x86_64" : "arm64";
+		const version = await client.getMicrovmImageVersion({ imageIdentifier: imageArn, imageVersion }).catch(() => undefined);
+		const cpu = version?.cpuConfigurations?.[0]?.architecture;
+		return {
+			architecture: cpu ? (cpu === "X86_64" ? "x86_64" : "arm64") : /-x86_64(?:-|$)/.test(imageArn) ? "x86_64" : "arm64",
+			memoryMiB: version?.resources?.[0]?.minimumMemoryInMiB ?? Number(/-(?:arm64|x86_64)-(\d+)$/.exec(imageArn)?.[1] ?? DEFAULT_IMAGE.memoryMiB),
+		};
 	};
 
 	/** Endpoint and request headers of each MicroVM, with the time its auth token is renewed. */
@@ -303,7 +307,7 @@ export function createLambdaMicrovmAdapter({
 		name: "lambda-microvm",
 		contract: ["python3"],
 
-		async ensureImage(environment, key, log, { rebuild = false, image: { architecture } = DEFAULT_IMAGE } = {}) {
+		async ensureImage(environment, key, log, { rebuild = false, image: { architecture, memoryMiB } = DEFAULT_IMAGE } = {}) {
 			const { bucket, buildRoleArn } = config();
 			const client = await microvms();
 			// The service caps image names at 64 characters (#88): 96 bits of the hash still tell environments apart.
@@ -324,6 +328,7 @@ export function createLambdaMicrovmAdapter({
 					buildRoleArn,
 					codeArtifact: { uri: `s3://${bucket}/${objectKey}` },
 					cpuConfigurations: [{ architecture: architecture === "x86_64" ? "X86_64" : "ARM_64" }],
+					resources: [{ minimumMemoryInMiB: memoryMiB }],
 					// dockerd needs it. #35 lists it under RunMicrovm, but the SDK has it on the image only.
 					additionalOsCapabilities: ["ALL"],
 					hooks: { port: HOOKS_PORT, microvmHooks: { run: "ENABLED", suspend: "ENABLED", resume: "ENABLED" } },
@@ -454,10 +459,12 @@ export function createLambdaMicrovmAdapter({
 
 		async costEstimate(id) {
 			// Prices before usage: a missing permission is reported even while the runner cannot be reached.
-			const [vcpuSecond, gbSecond, snapshotRead, snapshotWrite] = await listPrices(await architectureOf(id));
+			const { architecture, memoryMiB } = await imageSettingsOf(id);
+			const [vcpuSecond, gbSecond, snapshotRead, snapshotWrite] = await listPrices(architecture);
 			// What the runner's hooks counted; a suspended MicroVM does not answer, and the last figure stays shown.
 			const { seconds, starts, suspends } = (await (await request(id, "/usage")).json()) as { seconds: number; starts: number; suspends: number };
-			return seconds * (BASELINE_VCPUS * vcpuSecond + BASELINE_GB * gbSecond) + SNAPSHOT_GB * (starts * snapshotRead + suspends * snapshotWrite);
+			const gb = memoryMiB / 1024;
+			return seconds * ((memoryMiB / MIB_PER_VCPU) * vcpuSecond + gb * gbSecond) + gb * (starts * snapshotRead + suspends * snapshotWrite);
 		},
 
 		async list() {

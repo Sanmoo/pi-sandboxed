@@ -315,6 +315,7 @@ test("ensureImage builds from a zip of the environment directory, the runner and
 	assert.equal(input.baseImageArn, BASE_IMAGE_ARN);
 	assert.equal(input.buildRoleArn, CONFIG.buildRoleArn);
 	assert.deepEqual(input.cpuConfigurations, [{ architecture: "ARM_64" }]);
+	assert.deepEqual(input.resources, [{ minimumMemoryInMiB: 2048 }]);
 	assert.deepEqual(input.additionalOsCapabilities, ["ALL"], "dockerd can run in the MicroVM");
 	assert.deepEqual((input as CreateMicrovmImageRequest).tags, { "pi-sandboxed.adapter": "lambda-microvm" });
 });
@@ -323,14 +324,15 @@ test("ensureImage reuses a built image, and a rebuild makes a new version of it"
 	const double = sdkDouble();
 	const adapter = createLambdaMicrovmAdapter({ config: () => CONFIG, clients: double.clients });
 	const env = environment();
-	const image = await adapter.ensureImage(env, "key1", () => {}, { image: { architecture: "x86_64" } });
-	assert.equal(await adapter.ensureImage(env, "key1", () => {}, { image: { architecture: "x86_64" } }), image);
+	const image = await adapter.ensureImage(env, "key1", () => {}, { image: { architecture: "x86_64", memoryMiB: 4096 } });
+	assert.equal(await adapter.ensureImage(env, "key1", () => {}, { image: { architecture: "x86_64", memoryMiB: 4096 } }), image);
 	assert.equal(double.images.get(image)!.versions.length, 1, "not rebuilt");
 
-	assert.equal(await adapter.ensureImage(env, "key1", () => {}, { rebuild: true, image: { architecture: "x86_64" } }), image);
+	assert.equal(await adapter.ensureImage(env, "key1", () => {}, { rebuild: true, image: { architecture: "x86_64", memoryMiB: 4096 } }), image);
 	const versions = double.images.get(image)!.versions;
 	assert.equal(versions.length, 2);
 	assert.deepEqual(versions[1].input.cpuConfigurations, [{ architecture: "X86_64" }]);
+	assert.deepEqual(versions[1].input.resources, [{ minimumMemoryInMiB: 4096 }]);
 	assert.equal(double.objects.size, 0);
 });
 

@@ -21,7 +21,7 @@ export const BUILTIN_PYTHON_ENVIRONMENT: SandboxEnvironment = {
 
 /**
  * Canonical hash of the environment's files (sorted relative paths, each with its sha256) plus the adapter, followed by
- * the profile's image settings when the adapter has them (readable, so an image's name tells its architecture).
+ * the profile's image settings when the adapter has them (readable, so an image's name tells its architecture and memory).
  */
 export function environmentKey(environment: SandboxEnvironment, adapterName: string, image?: ImageSettings): string {
 	const files = readdirSync(environment.dir, { recursive: true, withFileTypes: true })
@@ -34,7 +34,7 @@ export function environmentKey(environment: SandboxEnvironment, adapterName: str
 		hash.update(`${JSON.stringify(path)} ${content}\n`);
 	}
 	const key = hash.update(`adapter ${adapterName}\n`).digest("hex");
-	return image ? `${key}-${image.architecture}` : key;
+	return image ? `${key}-${image.architecture}-${image.memoryMiB}` : key;
 }
 
 export type EnvironmentSource = "project" | "user" | "built-in";

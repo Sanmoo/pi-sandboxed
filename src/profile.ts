@@ -7,9 +7,11 @@ import { carryPostCopyError, readConfig } from "./config.ts";
 import { type EnvironmentSource, fallbackEnvironment, repositoryRoot } from "./environment.ts";
 
 export const DEFAULT_ADAPTER = "docker";
-/** The only adapter whose profiles have image settings (`architecture`). */
+/** The only adapter whose profiles have image settings (`architecture`, `memoryMiB`). */
 const IMAGE_SETTINGS_ADAPTER = "lambda-microvm";
 const ARCHITECTURES = ["arm64", "x86_64"];
+/** The sizes the service's base image accepts within its 8 GB baseline ceiling (ADR-0012). */
+const MEMORY_SIZES = [2048, 4096, 8192];
 
 /** What the user typed on `pi-sbx`: `-P`/`--profile` and `--adapter` (never both), and `--recreate`. */
 export interface ProfileRequest {
@@ -31,6 +33,8 @@ export interface ProjectProfile {
 	postCopy?: string;
 	/** The MicroVM's architecture (default arm64); lambda-microvm profiles only. */
 	architecture?: ImageSettings["architecture"];
+	/** The MicroVM's baseline memory (default 2048); lambda-microvm profiles only. */
+	memoryMiB?: ImageSettings["memoryMiB"];
 }
 
 /** The project's `.pi-sbx/config.json`. */
@@ -104,6 +108,7 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 					carry: [...new Set([...(project.carry ?? []), ...(profile.carry ?? [])])],
 					postCopy: profile.postCopy ?? project.postCopy,
 					architecture: profile.architecture,
+					memoryMiB: profile.memoryMiB,
 				};
 	const resolved = completeProfile({ ...choice, environment, adapters, dir });
 	const warnings = [...ignored, ...(resolved.warnings ?? [])];
@@ -119,19 +124,20 @@ interface ProfileChoice {
 	idleStopMinutes?: number;
 	carry?: string[];
 	postCopy?: string;
-	/** The profile's own; without it, the default. */
+	/** The profile's own; without them, the defaults. */
 	architecture?: ImageSettings["architecture"];
+	memoryMiB?: ImageSettings["memoryMiB"];
 	adapters: Record<string, SandboxAdapter>;
 	/** The repository's `.pi-sbx/`. */
 	dir: string;
 }
 
 /** Turns the chosen adapter, environment and settings into a ResolvedProfile: looks up the adapter, its idleStopMinutes and the environment's Dockerfile. */
-function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, architecture = "arm64", adapters, dir }: ProfileChoice): ResolvedProfile {
+function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, architecture = "arm64", memoryMiB = 2048, adapters, dir }: ProfileChoice): ResolvedProfile {
 	const adapter = adapters[adapterName];
 	if (!adapter) throw new Error(`unknown Sandbox adapter "${adapterName}"; expected one of: ${Object.keys(adapters).join(", ")}`);
 	const idleStopMinutes = adapter.keepAlive ? (profileIdleStopMinutes ?? globalIdleStopMinutes()) : undefined;
-	const image = adapterName === IMAGE_SETTINGS_ADAPTER ? { architecture } : undefined;
+	const image = adapterName === IMAGE_SETTINGS_ADAPTER ? { architecture, memoryMiB } : undefined;
 	// The architecture moved from the user config to the profile (#88).
 	const userBlock = image && readConfig().lambdaMicrovm;
 	const warnings =
@@ -187,6 +193,12 @@ function readProjectConfig(file: string, adapterNames: string[]): ProjectConfig 
 			if (profile.adapter !== IMAGE_SETTINGS_ADAPTER) throw invalid(`profile "${name}": "architecture" is for the ${IMAGE_SETTINGS_ADAPTER} adapter only`);
 			if (!ARCHITECTURES.includes(profile.architecture as string)) {
 				throw invalid(`profile "${name}": "architecture" must be ${ARCHITECTURES.join(" or ")}, got ${JSON.stringify(profile.architecture)}`);
+			}
+		}
+		if (profile.memoryMiB !== undefined) {
+			if (profile.adapter !== IMAGE_SETTINGS_ADAPTER) throw invalid(`profile "${name}": "memoryMiB" is for the ${IMAGE_SETTINGS_ADAPTER} adapter only`);
+			if (!MEMORY_SIZES.includes(profile.memoryMiB as number)) {
+				throw invalid(`profile "${name}": "memoryMiB" must be one of ${MEMORY_SIZES.join(", ")}, got ${JSON.stringify(profile.memoryMiB)}`);
 			}
 		}
 		const profileCarryPostCopy = carryPostCopyError(profile);

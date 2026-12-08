@@ -10,6 +10,8 @@ export interface SandboxEnvironment {
 /** A Sandbox profile's settings for its image, read by the lambda-microvm adapter only (validation keeps them off the others). */
 export interface ImageSettings {
 	architecture: "arm64" | "x86_64";
+	/** The MicroVM's baseline memory, with 1 vCPU per 2048 MiB. */
+	memoryMiB: 2048 | 4096 | 8192;
 }
 
 export type SandboxState = "running" | "stopped";

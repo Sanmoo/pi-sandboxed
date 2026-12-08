@@ -83,9 +83,9 @@ test("a profile's architecture chooses the image's CPU configuration, and profil
 	const built = Object.values(architectures(double));
 	assert.deepEqual(built.sort(), [["ARM_64"], ["X86_64"]]);
 	const [arm, intel] = [...double.images.keys()];
-	assert.match(arm, /-arm64$/);
-	assert.match(intel, /-x86_64$/);
-	assert.equal(arm.replace(/-arm64$/, ""), intel.replace(/-x86_64$/, ""), "same Sandbox environment, differing only in architecture");
+	assert.match(arm, /-arm64-2048$/);
+	assert.match(intel, /-x86_64-2048$/);
+	assert.equal(arm.replace(/-arm64-2048$/, ""), intel.replace(/-x86_64-2048$/, ""), "same Sandbox environment, differing only in architecture");
 });
 
 test("the implicit profile and an ad hoc --adapter lambda-microvm are arm64, whatever the default profile chooses", async () => {
@@ -189,8 +189,8 @@ async function costsWithoutProfile(double: Double) {
 	try {
 		const ids: Record<string, string> = {};
 		for (const architecture of ["arm64", "x86_64"] as const) {
-			const key = environmentKey({ dir }, "lambda-microvm", { architecture });
-			ids[architecture] = await adapter.create(await adapter.ensureImage({ dir }, key, () => {}, { image: { architecture } }));
+			const image = { architecture, memoryMiB: 2048 } as const;
+			ids[architecture] = await adapter.create(await adapter.ensureImage({ dir }, environmentKey({ dir }, "lambda-microvm", image), () => {}, { image }));
 		}
 		mock.timers.tick(HOUR);
 		const costs: Record<string, string> = {};
