@@ -10,8 +10,8 @@ import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { approvalUi, requester, serialized } from "./approval.ts";
 import { Type } from "typebox";
+import { approvalUi, requester, serialized } from "./approval.ts";
 import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
 import { quotedFromRoot, remote } from "./tools/remote.ts";
 

@@ -12,5 +12,6 @@ Until now only files left the Sandbox, and only with the user's approval (ADR-00
 
 - The trust boundary now lets commands, not only files, cross to the host, each one under an explicit approval.
 - The tool is named `host_bash`, so host extensions that rewrite the `bash` tool's commands do not change what the user approved.
+- The dialog escapes backslashes as well as control and bidi characters, so a real newline (`\n`) cannot pass for a literal backslash-n; commands with backslashes read doubled.
 - No separate audit log: the tool call and its result are in the session file.
 - Subagents reach it only when their agent definition lists it, like the transfer tools.

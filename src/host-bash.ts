@@ -14,7 +14,7 @@ const ESCAPES: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r"
  * The command as the dialog shows it: backslashes, control characters (C0, DEL, C1, so ANSI sequences too) and
  * bidi controls escaped, so nothing can hide part of the command or pass for something else.
  */
-export const escapeCommand = (command: string) =>
+const escapeCommand = (command: string) =>
 	command.replace(/[\\\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => {
 		const code = c.charCodeAt(0);
 		return ESCAPES[c] ?? (code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`);
