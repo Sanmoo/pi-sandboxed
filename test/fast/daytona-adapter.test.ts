@@ -53,6 +53,7 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 		imageGet?: (ref: string) => void;
 		/** Runs before the CPU catalog answers (throws to fail the request). */
 		catalog?: () => void;
+		create?: () => void;
 		get?: (id: string) => Promise<void> | void;
 		construct?: () => void;
 		run?: (command: string) => { exitCode?: number; output: string } | undefined;
@@ -177,6 +178,7 @@ function sdkDouble({ build = {} }: { build?: { fails?: string; hangs?: boolean }
 		},
 		create: async (image: string, options: Record<string, unknown>) => {
 			record("create", image, options);
+			hooks.create?.();
 			const sb = { id: `sbx_${++next}`, state: "started", labels: (options.labels as Record<string, string>) ?? {} };
 			sandboxes.set(sb.id, sb);
 			return handle(sb);
@@ -399,6 +401,8 @@ test("daytona: an error looking up the image other than not-found is reported, n
 
 /** As the SDK's `ConnectionError` for a socket reset mid-response. */
 const dropped = () => Object.assign(new Error("aborted"), { name: "ConnectionError" });
+/** As undici's fetch errors: `fetch failed` before the response, `terminated` while reading its body. */
+const fetchError = (message: string, code = "UND_ERR_SOCKET") => new TypeError(message, { cause: Object.assign(new Error("other side closed"), { code }) });
 /** Fails the first `times` calls with `error`. */
 const failing = (times: number, error: () => Error) => () => {
 	if (times-- > 0) throw error();
@@ -408,14 +412,17 @@ test("daytona: a dropped connection on a setup read is retried, and only on read
 	await withKey(KEY, async () => {
 		const double = sdkDouble();
 		double.hooks.imageGet = failing(1, dropped);
-		double.hooks.catalog = failing(1, () => new TypeError("fetch failed"));
+		double.hooks.catalog = failing(1, () => fetchError("fetch failed"));
 		const adapter = adapterOf(double);
 		assert.equal(await adapter.ensureImage(env, "k", () => {}), "pi-sbx-k");
 		assert.equal(double.catalogRequests.length, 2);
 		double.hooks.imageGet = failing(1, dropped);
 		await adapter.create("pi-sbx-k");
 		assert.equal(double.of("create").length, 1);
-		assert.equal(double.of("images.buildFromContext").length, 1);
+
+		double.hooks.create = failing(1, dropped);
+		await assert.rejects(adapter.create("pi-sbx-k"), /^ConnectionError: aborted$/);
+		assert.equal(double.of("create").length, 2, "a call that changes state is sent once");
 	});
 });
 
@@ -430,8 +437,14 @@ test("daytona: a connection that keeps dropping names the call that failed", asy
 		assert.deepEqual(double.of("images.buildFromContext"), []);
 
 		const catalog = sdkDouble();
-		catalog.hooks.catalog = failing(Infinity, () => new TypeError("terminated"));
+		catalog.hooks.catalog = failing(Infinity, () => fetchError("terminated"));
 		await assert.rejects(adapterOf(catalog).ensureImage(env, "k", () => {}), /connection dropped \(terminated\) while reading the CPU catalog/);
+
+		// A bad DAYTONA_V2_API_URL is not a dropped connection: no retry, its own message.
+		const url = sdkDouble();
+		url.hooks.catalog = failing(Infinity, () => fetchError("Failed to parse URL", "ERR_INVALID_URL"));
+		await assert.rejects(adapterOf(url).ensureImage(env, "k", () => {}), /^TypeError: Failed to parse URL$/);
+		assert.equal(url.catalogRequests.length, 1);
 	});
 });
 
