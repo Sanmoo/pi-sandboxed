@@ -51,3 +51,7 @@ _Avoid_: suspended, paused, idle (an Idle stop leaves the session open, and that
 **Orphaned Sandbox**:
 A Sandbox no session would reattach any more: its session replaced it, or every session that used it is gone.
 _Avoid_: stale, dangling, leftover
+
+**Host command**:
+A shell command the agent asks to run on the host, outside the Sandbox; it runs only after the user approves that single call.
+_Avoid_: escape hatch, sudo
