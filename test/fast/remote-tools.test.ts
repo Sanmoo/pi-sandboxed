@@ -69,7 +69,9 @@ test("read, write, edit and ls work on the Sandbox, never on the host", async ()
 
 		const ls = await h.callTool("ls", {});
 		assert.equal(ls.isError, false, ls.text);
-		assert.deepEqual(ls.text.split("\n").sort(), ["notes.txt", "run.sh", "src/"]);
+		// Pi's docs are mirrored at their host path, which is under /workspace when this suite itself runs in a Sandbox.
+		const listed = ls.text.split("\n").filter((entry) => entry !== "node_modules/");
+		assert.deepEqual(listed.sort(), ["notes.txt", "run.sh", "src/"]);
 
 		const missing = await h.callTool("read", { path: "nope.txt" });
 		assert.equal(missing.isError, true);
