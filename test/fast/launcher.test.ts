@@ -232,3 +232,25 @@ test("--recreate reaches the extension as PI_SBX_RECREATE=1 and is not passed to
 	assert.equal(r.pi?.env.PI_SBX_PROFILE, "tools");
 	assert.equal(runPiSbx([]).pi?.env.PI_SBX_RECREATE, undefined);
 });
+
+test("pi started from a Pi session's shell inherits its model and thinking level; typed flags win, a resumed session keeps its own", () => {
+	const env = { PI_PROVIDER: "p", PI_MODEL: "m", PI_REASONING_LEVEL: "high" };
+	const argv = (args: string[], e: Record<string, string> = env) => {
+		const r = runPiSbx(args, { env: e });
+		assert.equal(r.status, 0, r.stderr);
+		return r.pi?.argv;
+	};
+	assert.deepEqual(argv(["-P", "tools", "hi"]), ["--model", "p/m", "--thinking", "high", "hi"]);
+	for (const typed of [["--model", "x"], ["--model=x"], ["--provider", "x"], ["--models", "x"]]) {
+		assert.deepEqual(argv(typed), ["--thinking", "high", ...typed], typed.join(" "));
+	}
+	for (const typed of [["--thinking", "low"], ["--thinking=low"]]) assert.deepEqual(argv(typed), ["--model", "p/m", ...typed], typed.join(" "));
+	assert.deepEqual(argv(["--model", "x:low"]), ["--model", "x:low"]);
+	assert.deepEqual(argv(["--model=x:low"]), ["--model=x:low"]);
+	assert.deepEqual(argv(["--model", "llama3:8b"]), ["--thinking", "high", "--model", "llama3:8b"], "a colon in the model id is no level");
+	for (const resume of [["-c"], ["--continue"], ["-r"], ["--resume"], ["--session", "s"], ["--session=s"], ["--fork", "s"]]) {
+		assert.deepEqual(argv(resume), resume, resume.join(" "));
+	}
+	assert.deepEqual(argv([], { PI_MODEL: "m" }), [], "--model needs both PI_PROVIDER and PI_MODEL");
+	assert.deepEqual(argv([], { PI_REASONING_LEVEL: "low" }), ["--thinking", "low"]);
+});
