@@ -96,6 +96,14 @@ Without an interactive session (print mode) there is nobody to approve, so both 
 
 Subagents' requests are approved in your session. pi-subagents gives a child only the tools its agent type lists, so children of the default types (`general-purpose`, `Explore`, `Plan`) do not have these tools at all. To let a custom agent request transfers, list them in its frontmatter: `tools: read, bash, request_upload, offer_download`.
 
+## Host commands
+
+Some actions fail in the Sandbox because its credentials are scoped down on purpose (e.g. `gh repo edit` gets HTTP 403). For those, the agent can ask to run one bash command on your computer with `host_bash`, giving the command and a reason. The dialog shows the reason, the host directory and the full command, with control characters and ANSI escapes shown escaped; you **Approve**, **Edit command** (submitting it empty declines) or **Decline**. Each approval covers that single call.
+
+An approved command runs in the directory where you opened Pi, with the full environment of the Pi process (your tokens, your `PATH`), and the agent gets its output and exit code, plus the command that ran if you edited it. That checkout is not the Sandbox's `/workspace`: uncommitted Sandbox changes do not exist there. Aborting the run while the dialog is open runs nothing. The command, your decision and the result are recorded in the session file like any tool call.
+
+Like the transfer tools, `host_bash` refuses without an interactive session, approves subagents' requests in your session, and is absent from children of the default agent types; list it in a custom agent's frontmatter (`tools: read, bash, host_bash`) to let that agent ask. Outside sandbox mode the tool does not exist: `bash` already runs on the host there.
+
 ## Development
 
 Requires Node ≥ 22.18 (runs TypeScript directly).

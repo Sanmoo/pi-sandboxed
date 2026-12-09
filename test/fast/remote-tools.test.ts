@@ -180,6 +180,7 @@ test("the model sees the remote built-ins and allowlisted tools, not other exten
 				"edit",
 				"find",
 				"grep",
+				"host_bash",
 				"ls",
 				"offer_download",
 				"read",

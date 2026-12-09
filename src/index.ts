@@ -14,6 +14,8 @@ import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
 import { sandboxGrepTool } from "./tools/grep.ts";
 import { registerTransfer } from "./transfer.ts";
+import { registerRootUi } from "./approval.ts";
+import { registerHostBash } from "./host-bash.ts";
 
 /** Builds the extension over a set of Sandbox adapters, keyed by name (`--adapter`, a profile's `adapter`). */
 export function createExtension(adapters: Record<string, SandboxAdapter>) {
@@ -39,7 +41,9 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		pi.registerTool(sandboxLsTool(sandbox));
 		pi.registerTool(sandboxFindTool(sandbox));
 		pi.registerTool(sandboxGrepTool(sandbox));
+		registerRootUi(pi);
 		registerTransfer(pi, sandbox);
+		registerHostBash(pi);
 		pi.on("session_start", (_event, ctx) => {
 			applyActiveTools(pi, ctx);
 			return sandbox.start(ctx);

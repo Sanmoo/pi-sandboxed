@@ -11,35 +11,14 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { parentSessionId, type SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { approvalUi, requester, serialized } from "./approval.ts";
+import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
 import { quotedFromRoot, remote } from "./tools/remote.ts";
 
 const execFileP = promisify(execFile);
 const APPROVE = "Approve";
 const CHANGE = "Change path";
 const DECLINE = "Decline";
-
-/** The UI of each live root session in this process, keyed by session id: children's requests are approved there. */
-const rootUis = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:root-ui")] ??= new Map()) as Map<
-	string,
-	ExtensionUIContext
->;
-/** Pending dialogs per UI, so parallel subagents ask one at a time. */
-const dialogQueues = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:dialog-queue")] ??=
-	new WeakMap()) as WeakMap<object, Promise<unknown>>;
-
-function approvalUi(ctx: ExtensionContext): ExtensionUIContext | undefined {
-	const parent = parentSessionId(ctx);
-	if (parent !== undefined) return rootUis.get(parent);
-	return ctx.hasUI ? ctx.ui : undefined;
-}
-
-/** Runs `dialogs` once the UI's earlier dialogs are done. */
-function serialized<T>(ui: ExtensionUIContext, dialogs: () => Promise<T>): Promise<T> {
-	const next = (dialogQueues.get(ui) ?? Promise.resolve()).then(dialogs);
-	dialogQueues.set(ui, next.catch(() => {}));
-	return next;
-}
 
 /** Asks approve / change path / decline; resolves with the (possibly changed) path, or undefined if declined. */
 async function approve(ui: ExtensionUIContext, title: string, path: string, changeTitle: string) {
@@ -145,13 +124,6 @@ function noApprover(what: string, command: string) {
 }
 
 export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxConnection) {
-	pi.on("session_start", (_event, ctx) => {
-		if (parentSessionId(ctx) === undefined && ctx.hasUI) rootUis.set(ctx.sessionManager.getSessionId(), ctx.ui);
-	});
-	pi.on("session_shutdown", (_event, ctx) => {
-		rootUis.delete(ctx.sessionManager.getSessionId());
-	});
-
 	pi.registerTool({
 		name: "request_upload",
 		label: "Request upload",
@@ -169,7 +141,7 @@ export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxConnection) {
 			const ui = approvalUi(ctx);
 			if (!ui) throw noApprover("upload", "/sbx-upload");
 			const destination = sandboxPath(params.destination ?? WORKSPACE);
-			const who = parentSessionId(ctx) === undefined ? "The agent" : "A subagent";
+			const who = requester(ctx);
 			const proposed = hostPath(ctx, params.path);
 			const chosen = await serialized(ui, () =>
 				approve(
@@ -204,7 +176,7 @@ export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxConnection) {
 			if (!ui) throw noApprover("download", "/sbx-download");
 			const source = sandboxPath(params.path);
 			await requireInSandbox(sandbox, ctx, source, signal);
-			const who = parentSessionId(ctx) === undefined ? "The agent" : "A subagent";
+			const who = requester(ctx);
 			const proposed = hostPath(ctx, params.destination ?? ".");
 			const target = await serialized(ui, async () => {
 				const dir = await approve(
