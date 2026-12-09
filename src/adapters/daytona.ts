@@ -46,6 +46,9 @@ const TIMEOUT_IDLE_INTERVALS = 2;
 const BEATS_PER_IDLE_INTERVAL = 5;
 /** How many times an upload is sent before a partial one fails the transfer. */
 const UPLOAD_ATTEMPTS = 3;
+/** How many times a read-only API call is sent before a dropped connection fails it. */
+const READ_ATTEMPTS = 3;
+const READ_RETRY_MS = 500;
 /** Image states of a build or pull still under way: waited for, not deleted. */
 const IMAGE_PENDING_STATES = ["pending", "building"];
 /**
@@ -172,9 +175,11 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 	/** The first leaf region that serves amd64: images need a leaf region, and one that cannot run them never fails. */
 	const region = async () => {
 		const url = `${process.env.DAYTONA_V2_API_URL || (await loadSdk()).DEFAULT_V2_API_URL}/cpu-catalog`;
-		const response = await fetch(url, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(60_000) });
-		if (!response.ok) throw new Error(`Daytona CPU catalog: HTTP ${response.status} ${await response.text()}`);
-		const { arches } = (await response.json()) as { arches: { id: string; available: boolean; region_ids: string[] }[] };
+		const { arches } = await read("reading the CPU catalog", async () => {
+			const response = await fetch(url, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(60_000) });
+			if (!response.ok) throw new Error(`Daytona CPU catalog: HTTP ${response.status} ${await response.text()}`);
+			return (await response.json()) as { arches: { id: string; available: boolean; region_ids: string[] }[] };
+		});
 		const found = arches.find((a) => a.id === ARCH && a.available)?.region_ids[0];
 		if (!found) throw new Error(`no Daytona region serves ${ARCH}, the only architecture the daytona adapter supports`);
 		return found;
@@ -217,11 +222,11 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 				`Daytona image ${name} did not finish within ${BUILD_TIMEOUT_SECONDS / 60} minutes (still ${status}); a build Daytona has no ${ARCH} host for stays pending. Retry later or with --rebuild.`;
 			/** Waits for a build to settle; a timeout becomes a clear error. */
 			const settled = (image: DaytonaImage) =>
-				images.get(image.id, { wait: "ready", timeoutSeconds: BUILD_TIMEOUT_SECONDS }).catch((error) => {
+				read(`waiting for image ${name}`, () => images.get(image.id, { wait: "ready", timeoutSeconds: BUILD_TIMEOUT_SECONDS })).catch((error) => {
 					if ((error as { code?: string }).code === "REQUEST_TIMEOUT") throw new Error(timedOut(image.status), { cause: error });
 					throw error;
 				});
-			let existing = await images.get(name).catch((error) => {
+			let existing = await read(`reading image ${name}`, () => images.get(name)).catch((error) => {
 				if ((error as { statusCode?: number }).statusCode === 404) return undefined;
 				throw error;
 			});
@@ -290,7 +295,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			const policy = lifecyclePolicy(idleStopMinutes);
 			const client = await daytona();
 			// An image boots only in the region it was built in.
-			const { region } = await client.images.get(image);
+			const { region } = await read(`reading image ${image}`, () => client.images.get(image));
 			const sandbox = await client.create(image, {
 				labels: allLabels,
 				region,
@@ -462,6 +467,24 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			return sandboxes;
 		},
 	};
+}
+
+/**
+ * A read-only API call, sent again when the connection drops (the SDK's ConnectionError, or fetch's TypeError, as a
+ * socket reset mid-response is); one that keeps dropping says so. Never for calls that change state.
+ */
+async function read<T>(what: string, call: () => Promise<T>): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await call();
+		} catch (error) {
+			if (!(error instanceof TypeError || (error as Error).name === "ConnectionError")) throw error;
+			if (attempt === READ_ATTEMPTS) {
+				throw new Error(`Daytona API: the connection dropped (${(error as Error).message}) while ${what}; try again`, { cause: error });
+			}
+			await new Promise((resolve) => setTimeout(resolve, READ_RETRY_MS * attempt));
+		}
+	}
 }
 
 /** Bytes `path` holds in the Sandbox, or undefined when it is not there. */
