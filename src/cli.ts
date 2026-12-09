@@ -74,7 +74,7 @@ function parseArgs(args: string[]): { flags: Record<string, string>; rest: strin
 	return { flags, rest };
 }
 
-/** A `--model <id>:<level>` suffix; model ids may contain `:` too (`llama3:8b`). */
+/** A `--model <id>:<level>` suffix, with Pi's levels (its `PI_REASONING_LEVEL` docs); model ids may contain `:` too (`llama3:8b`). */
 const levelSuffix = /:(off|minimal|low|medium|high|xhigh|max)$/;
 
 /**
@@ -83,13 +83,13 @@ const levelSuffix = /:(off|minimal|low|medium|high|xhigh|max)$/;
  * session keeps its own.
  */
 function inheritedFlags(args: string[], env: NodeJS.ProcessEnv): string[] {
-	const typed = (...names: string[]) => args.filter((a) => names.includes(a.split("=")[0]));
-	if (typed("-c", "--continue", "-r", "--resume", "--session", "--fork").length) return [];
+	const given = (...names: string[]) => args.some((a) => names.includes(a.split("=")[0]));
+	if (given("-c", "--continue", "-r", "--resume", "--session", "--fork")) return [];
 	const { PI_PROVIDER: provider, PI_MODEL: model, PI_REASONING_LEVEL: level } = env;
-	const modelValues = args.flatMap((a, i) => (a === "--model" ? [args[i + 1] ?? ""] : a.startsWith("--model=") ? [a.slice(8)] : []));
+	const modelValues = args.flatMap((a, i) => (a === "--model" ? [args[i + 1] ?? ""] : a.startsWith("--model=") ? [a.slice("--model=".length)] : []));
 	return [
-		...(provider && model && !typed("--model", "--provider", "--models").length ? ["--model", `${provider}/${model}`] : []),
-		...(level && !typed("--thinking").length && !modelValues.some((v) => levelSuffix.test(v)) ? ["--thinking", level] : []),
+		...(provider && model && !given("--model", "--provider", "--models") ? ["--model", `${provider}/${model}`] : []),
+		...(level && !given("--thinking") && !modelValues.some((v) => levelSuffix.test(v)) ? ["--thinking", level] : []),
 	];
 }
 
