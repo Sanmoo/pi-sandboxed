@@ -74,6 +74,25 @@ function parseArgs(args: string[]): { flags: Record<string, string>; rest: strin
 	return { flags, rest };
 }
 
+/** A `--model <id>:<level>` suffix, with Pi's levels (its `PI_REASONING_LEVEL` docs); model ids may contain `:` too (`llama3:8b`). */
+const levelSuffix = /:(off|minimal|low|medium|high|xhigh|max)$/;
+
+/**
+ * Flags giving `pi` the model and thinking level of the Pi session whose shell runs pi-sbx, from the variables Pi's
+ * `bash` tool sets (`PI_PROVIDER`, `PI_MODEL`, `PI_REASONING_LEVEL`). Typed flags win per field; a resumed or forked
+ * session keeps its own.
+ */
+function inheritedFlags(args: string[], env: NodeJS.ProcessEnv): string[] {
+	const given = (...names: string[]) => args.some((a) => names.includes(a.split("=")[0]));
+	if (given("-c", "--continue", "-r", "--resume", "--session", "--fork")) return [];
+	const { PI_PROVIDER: provider, PI_MODEL: model, PI_REASONING_LEVEL: level } = env;
+	const modelValues = args.flatMap((a, i) => (a === "--model" ? [args[i + 1] ?? ""] : a.startsWith("--model=") ? [a.slice("--model=".length)] : []));
+	return [
+		...(provider && model && !given("--model", "--provider", "--models") ? ["--model", `${provider}/${model}`] : []),
+		...(level && !given("--thinking") && !modelValues.some((v) => levelSuffix.test(v)) ? ["--thinking", level] : []),
+	];
+}
+
 export async function main(args: string[]): Promise<number> {
 	const subcommand = subcommands[args[0]];
 	if (subcommand) return subcommand(args.slice(1));
@@ -110,7 +129,7 @@ export async function main(args: string[]): Promise<number> {
 	const temp = mkdtempSync(join(tmpdir(), "pi-sbx-"));
 	const failureFile = join(temp, "failure");
 	try {
-		const code = await runPi(rest, { ...env, PI_SBX_FAILURE_FILE: failureFile });
+		const code = await runPi([...inheritedFlags(rest, process.env), ...rest], { ...env, PI_SBX_FAILURE_FILE: failureFile });
 		if (!existsSync(failureFile)) return code;
 		process.stderr.write(readFileSync(failureFile, "utf8"));
 		return code || 1;

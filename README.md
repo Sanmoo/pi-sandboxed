@@ -19,7 +19,7 @@ npm install -g pi-sandboxed@<version>   # puts pi-sbx on your PATH
 pi-sbx [-P <profile> | --adapter docker|docker-dind|daytona|lambda-microvm] [--recreate] [--rebuild] [pi arguments...]
 ```
 
-`pi-sbx` starts `pi` with `PI_SBX=1`, what you typed in `PI_SBX_PROFILE` (`-P`, `--profile x` or `--profile=x`) `PI_SBX_ADAPTER` (`--adapter`) and `PI_SBX_RECREATE` (`--recreate`), and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, `-p`, a prompt) goes to `pi` unchanged. `-P` and `--adapter` together are an error.
+`pi-sbx` starts `pi` with `PI_SBX=1`, what you typed in `PI_SBX_PROFILE` (`-P`, `--profile x` or `--profile=x`) `PI_SBX_ADAPTER` (`--adapter`) and `PI_SBX_RECREATE` (`--recreate`), and sandbox sessions stored in `<pi agent dir>/sbx-sessions` (so plain `pi -c` never reopens one). Every other argument (`-c`, `--session`, `--resume`, `-p`, a prompt) goes to `pi` unchanged. `-P` and `--adapter` together are an error. Run from a Pi session's shell (the agent's `bash` tool, which sets `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL`), `pi-sbx` gives the new session that session's model (`--model <provider>/<model>`) and thinking level (`--thinking <level>`). A typed flag wins for its field: `--model`, `--provider` or `--models` for the model, `--thinking` or a `--model <id>:<level>` for the thinking level. A resumed or forked session (`-c`, `-r`, `--session`, `--fork`) keeps its own model and thinking level.
 
 ### Sandbox profiles
 
