@@ -46,6 +46,10 @@ const TIMEOUT_IDLE_INTERVALS = 2;
 const BEATS_PER_IDLE_INTERVAL = 5;
 /** How many times an upload is sent before a partial one fails the transfer. */
 const UPLOAD_ATTEMPTS = 3;
+/** How many times a read-only API call is sent before a dropped connection fails it. */
+const READ_ATTEMPTS = 3;
+/** The pause before the next attempt, longer after each one. */
+const READ_RETRY_MS = 500;
 /** Image states of a build or pull still under way: waited for, not deleted. */
 const IMAGE_PENDING_STATES = ["pending", "building"];
 /**
@@ -172,9 +176,11 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 	/** The first leaf region that serves amd64: images need a leaf region, and one that cannot run them never fails. */
 	const region = async () => {
 		const url = `${process.env.DAYTONA_V2_API_URL || (await loadSdk()).DEFAULT_V2_API_URL}/cpu-catalog`;
-		const response = await fetch(url, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(60_000) });
-		if (!response.ok) throw new Error(`Daytona CPU catalog: HTTP ${response.status} ${await response.text()}`);
-		const { arches } = (await response.json()) as { arches: { id: string; available: boolean; region_ids: string[] }[] };
+		const { arches } = await retryDropped("reading the CPU catalog", async () => {
+			const response = await fetch(url, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(60_000) });
+			if (!response.ok) throw new Error(`Daytona CPU catalog: HTTP ${response.status} ${await response.text()}`);
+			return (await response.json()) as { arches: { id: string; available: boolean; region_ids: string[] }[] };
+		});
 		const found = arches.find((a) => a.id === ARCH && a.available)?.region_ids[0];
 		if (!found) throw new Error(`no Daytona region serves ${ARCH}, the only architecture the daytona adapter supports`);
 		return found;
@@ -221,7 +227,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 					if ((error as { code?: string }).code === "REQUEST_TIMEOUT") throw new Error(timedOut(image.status), { cause: error });
 					throw error;
 				});
-			let existing = await images.get(name).catch((error) => {
+			let existing = await retryDropped(`reading image ${name}`, () => images.get(name)).catch((error) => {
 				if ((error as { statusCode?: number }).statusCode === 404) return undefined;
 				throw error;
 			});
@@ -290,7 +296,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			const policy = lifecyclePolicy(idleStopMinutes);
 			const client = await daytona();
 			// An image boots only in the region it was built in.
-			const { region } = await client.images.get(image);
+			const { region } = await retryDropped(`reading image ${image}`, () => client.images.get(image));
 			const sandbox = await client.create(image, {
 				labels: allLabels,
 				region,
@@ -462,6 +468,34 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 			return sandboxes;
 		},
 	};
+}
+
+/**
+ * A read-only API call, sent again when the connection drops; one that keeps dropping says so. Never for calls that
+ * change state. (The SDK's build wait retries on its own, within its deadline.)
+ */
+async function retryDropped<T>(what: string, call: () => Promise<T>): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await call();
+		} catch (error) {
+			if (!dropped(error)) throw error;
+			if (attempt === READ_ATTEMPTS) {
+				throw new Error(`Daytona API: the connection dropped (${(error as Error).message}) while ${what}; try again`, { cause: error });
+			}
+			await new Promise((resolve) => setTimeout(resolve, READ_RETRY_MS * attempt));
+		}
+	}
+}
+
+/**
+ * The SDK's ConnectionError, or fetch's TypeError over a socket or errno failure (`fetch failed`, a body `terminated`
+ * mid-response); not a bad URL or a programming error.
+ */
+function dropped(error: unknown): boolean {
+	if ((error as Error).name === "ConnectionError") return true;
+	const code = (error as { cause?: { code?: unknown } }).cause?.code;
+	return error instanceof TypeError && typeof code === "string" && /^(UND_ERR_|E[A-Z]+$)/.test(code);
 }
 
 /** Bytes `path` holds in the Sandbox, or undefined when it is not there. */
