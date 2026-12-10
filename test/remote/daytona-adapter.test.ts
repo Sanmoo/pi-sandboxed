@@ -53,11 +53,13 @@ if (!key) {
 			const env = { dir: tempDir("daytona-env") };
 			writeFileSync(join(env.dir, "Dockerfile"), `${dockerfile}\n# run ${randomUUID()}\n`);
 			const name = await t.adapter.ensureImage(env, environmentKey(env, "daytona"), () => {});
+			const built = Date.now();
 			const id = await t.adapter.create(name);
 			// prune (#101) relies on both: updatedAt moves when the build turns ready, and search shows each Sandbox's image.
 			const daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2;
 			const image = await daytona.images.get(name);
-			assert.ok(Date.parse(image.updatedAt) > Date.parse(image.createdAt), "updatedAt moved when the image turned ready");
+			// Within a minute of the build's end (clock skew), not at its start: a long build counts from when it turned ready.
+			assert.ok(Date.parse(image.updatedAt) > built - 60_000, `updatedAt ${image.updatedAt} moved when the image turned ready`);
 			const dockerInfo = () => t.adapter.exec(id, "docker info >/dev/null", { cwd: "/" });
 			assert.deepEqual(await dockerInfo(), { exitCode: 0 });
 			const sandbox = await daytona.get(id);

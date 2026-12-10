@@ -220,11 +220,14 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		resuming.set(id, lookup);
 		return lookup;
 	};
+	/** Sandboxes this adapter deleted: search, eventually consistent, may still show them alive for a while. */
+	const destroyed = new Set<string>();
 	/** The ids of the images the organization's Sandboxes (any label: other tools' too) were created from. */
 	const usedImages = async (removing: Set<string>) => {
 		const used = new Set<string>();
 		for await (const sandbox of (await daytona()).searchIter()) {
-			if (GONE_STATES.includes(sandbox.state ?? "") || removing.has(sandbox.id)) continue;
+			if (GONE_STATES.includes(sandbox.state ?? "") || removing.has(sandbox.id) || destroyed.has(sandbox.id)) continue;
+			// Search may not have it yet; a read does, unless the Sandbox was restored from a snapshot.
 			if (!sandbox.image) {
 				try {
 					await sandbox.refreshData();
@@ -390,6 +393,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 
 		async destroy(id) {
 			await (await get(id)).delete();
+			destroyed.add(id);
 		},
 
 		async exec(id, command, { cwd, env = {}, signal, onData }) {
@@ -512,7 +516,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		async deleteImage(ref) {
 			const { images } = await daytona();
 			const status = (error: unknown) => (error as { statusCode?: number }).statusCode;
-			const image = await images.get(ref).catch((error) => {
+			const image = await retryDropped(`reading image ${ref}`, () => images.get(ref)).catch((error) => {
 				if (status(error) === 404) return undefined;
 				throw error;
 			});

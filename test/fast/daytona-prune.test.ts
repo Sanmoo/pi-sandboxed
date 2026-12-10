@@ -35,6 +35,8 @@ function setup() {
 	const sandboxes = new Map<string, FakeSandbox>();
 	/** Answers `images.delete` with 409 for these ids (a live Sandbox the listing missed). */
 	const conflicts = new Set<string>();
+	/** Deleted Sandboxes search still shows as they were (search is eventually consistent). */
+	const ghosts: FakeSandbox[] = [];
 	const handle = (sb: FakeSandbox) => ({
 		id: sb.id,
 		get state() {
@@ -46,7 +48,7 @@ function setup() {
 		refreshData: async () => {
 			if (!sandboxes.has(sb.id)) throw apiError("not found", 404);
 		},
-		delete: async () => void sandboxes.delete(sb.id),
+		delete: async () => void (sandboxes.delete(sb.id), ghosts.push(sb)),
 	});
 	const client = {
 		images: {
@@ -69,7 +71,7 @@ function setup() {
 			return handle(sb);
 		},
 		searchIter: async function* (options: { labels?: Record<string, string> } = {}) {
-			for (const sb of sandboxes.values()) if (Object.entries(options.labels ?? {}).every(([k, v]) => sb.labels[k] === v)) yield handle(sb);
+			for (const sb of [...sandboxes.values(), ...ghosts]) if (Object.entries(options.labels ?? {}).every(([k, v]) => sb.labels[k] === v)) yield handle(sb);
 		},
 	};
 	const sdk = { Daytona: class { v2 = client; }, DEFAULT_V2_API_URL: "https://api.daytona.test" } as unknown as DaytonaSdk;
@@ -129,7 +131,7 @@ test("an image still building, or updated less than 15 minutes ago, is kept", as
 	assert.deepEqual(left(), ["pi-sbx-a", "pi-sbx-b", "pi-sbx-c"]);
 });
 
-test("an image whose only Sandbox prune removes goes in the same run, under one confirmation", async () => {
+test("an image whose only Sandbox prune removes goes in the same run, under one confirmation, though search still shows the Sandbox", async () => {
 	const { adapter, image, sandbox, left } = setup();
 	const id = sandbox(image("a"));
 	orphan(id);
