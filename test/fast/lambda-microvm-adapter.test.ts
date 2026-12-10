@@ -192,6 +192,16 @@ function sdkDouble({ buildFails }: { buildFails?: string } = {}) {
 					items: [...vms.values()].filter((v) => v.imageArn === arn).map((v) => ({ microvmId: v.id, state: v.state })),
 				};
 			},
+			// Image deletion is exercised over the in-memory double only.
+			async listMicrovmImageVersions() {
+				throw new Error("not modelled by this double");
+			},
+			async deleteMicrovmImage() {
+				throw new Error("not modelled by this double");
+			},
+			async deleteMicrovmImageVersion() {
+				throw new Error("not modelled by this double");
+			},
 		},
 	};
 	return { clients, objects, images, vms, runs };

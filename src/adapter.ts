@@ -52,6 +52,16 @@ export class CostEstimateNotPermittedError extends Error {
 	}
 }
 
+/** An Unused image of an adapter, as `unusedImages` lists it. */
+export interface UnusedImage {
+	/** Names the whole image or one version of it, for `deleteImage`; opaque to the caller. */
+	ref: string;
+	/** As shown to the user: the image's name, and the version when it is one. */
+	name: string;
+	/** When it was built (a whole image: its latest version). */
+	builtAt?: Date;
+}
+
 /** A Cost estimate as shown to the user. */
 export const formatCost = (usd: number) => (usd < 0.01 ? "<$0.01" : `~$${usd.toFixed(2)}`);
 
@@ -106,4 +116,11 @@ export interface SandboxAdapter {
 	endsAt?(id: string): Promise<Date | undefined>;
 	/** Sandboxes this adapter created. */
 	list(): Promise<SandboxInfo[]>;
+	/**
+	 * The adapter's Unused images, counting the Sandboxes in `removing` (about to be destroyed) as gone. Adapters whose
+	 * images cost nothing to keep omit it, and `deleteImage` with it.
+	 */
+	unusedImages?(removing: string[]): Promise<UnusedImage[]>;
+	/** Deletes an Unused image after checking again that it still is one; deletes nothing when it is not ("in use"). */
+	deleteImage?(ref: string): Promise<"deleted" | "in use" | "gone">;
 }

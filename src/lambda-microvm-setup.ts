@@ -12,6 +12,8 @@ const ROLE_NAME = "pi-sbx-microvm-build";
 function minimalStatements(bucket: string, roleArn: string): { Action: string[]; Resource: string }[] {
 	const lambda = [
 		"CreateMicrovmImage", "UpdateMicrovmImage", "GetMicrovmImage", "GetMicrovmImageVersion", "ListMicrovmImages", "DeleteMicrovmImage",
+		// prune deletes Unused images and their versions (#87).
+		"ListMicrovmImageVersions", "DeleteMicrovmImageVersion",
 		"TagResource", "ListTags", "RunMicrovm", "GetMicrovm", "ListMicrovms", "SuspendMicrovm", "ResumeMicrovm", "TerminateMicrovm",
 		"CreateMicrovmAuthToken", "PassNetworkConnector",
 	];

@@ -40,6 +40,10 @@ _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contra
 The Sandbox of a root session on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); Pi stays open and the next prompt, `!` command or Sandbox operation resumes it; a run that reaches no Sandbox (such as a tool-free turn started by another extension) does not.
 _Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state)
 
+**Unused image**:
+An image of the `lambda-microvm` adapter from which no Sandbox that exists now (running or stopped, on any machine) was created, or a version of an image other than its latest successful build (an older one, or a failed build) that no such Sandbox came from; a version still building is never one. `pi-sbx prune` deletes them, and a session that needs one again builds it again (about 100 s), even one open on another machine.
+_Avoid_: stale image, dangling image, orphaned image (an Orphaned Sandbox is a different thing)
+
 **Cost estimate**:
 What a Sandbox has cost over its whole life (running and stopped, across every session that used it), in USD, as its provider estimates it at list price before credits. It is not the bill.
 _Avoid_: credits, billing, spend
