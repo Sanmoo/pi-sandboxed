@@ -60,6 +60,8 @@ export interface UnusedImage {
 	name: string;
 	/** When it was built (a whole image: its latest version). */
 	builtAt?: Date;
+	/** The storage it takes, when the provider tells. */
+	bytes?: number;
 }
 
 /** A Cost estimate as shown to the user. */

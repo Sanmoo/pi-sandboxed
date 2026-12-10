@@ -189,7 +189,10 @@ async function deleteImage(adapter: SandboxAdapter, i: ImageCandidate, log: (lin
 function showImages(images: ImageCandidate[], log: (line: string) => void) {
 	if (images.length === 0) return;
 	log("Unused images");
-	for (const i of images) log(`  ${[`${i.adapter} ${i.name}`, i.builtAt && `built ${i.builtAt.toLocaleString()}`].filter(Boolean).join(" · ")}`);
+	for (const i of images) {
+		const parts = [`${i.adapter} ${i.name}`, i.builtAt && `built ${i.builtAt.toLocaleString()}`, i.bytes !== undefined && `${(i.bytes / 2 ** 30).toFixed(2)} GiB`];
+		log(`  ${parts.filter(Boolean).join(" · ")}`);
+	}
 }
 
 function showList(candidates: Candidate[], log: (line: string) => void) {
