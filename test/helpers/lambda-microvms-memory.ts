@@ -64,12 +64,15 @@ export function lambdaMicrovmsMemoryDouble({
 	pricingDenied = false,
 	imageSettingsHidden = false,
 	imageVersionDeleteDenied = false,
+	imageVersionListDenied = false,
 }: {
 	pricingDenied?: boolean;
 	/** The image version lookup leaves out the CPU configuration and resources, as a service answer might. */
 	imageSettingsHidden?: boolean;
 	/** The credentials lack lambda:DeleteMicrovmImageVersion, as those of a setup older than #87. */
 	imageVersionDeleteDenied?: boolean;
+	/** The credentials lack lambda:ListMicrovmImageVersions, as those of a setup older than #87. */
+	imageVersionListDenied?: boolean;
 } = {}) {
 	const objects = new Map<string, Buffer>();
 	const images = new Map<string, MemoryImage>();
@@ -189,6 +192,7 @@ export function lambdaMicrovmsMemoryDouble({
 			return { items: items.map((v) => ({ microvmId: v.id, state: v.state, imageArn: v.imageArn, imageVersion: v.imageVersion })) };
 		},
 		async listMicrovmImageVersions({ imageIdentifier }) {
+			if (imageVersionListDenied) throw Object.assign(new Error("not authorized to perform: lambda:ListMicrovmImageVersions"), { name: "AccessDeniedException" });
 			const { imageArn, versions } = image(imageIdentifier!);
 			return { items: versions.map(({ version, state, createdAt }) => ({ imageArn, imageVersion: version, state, createdAt })) };
 		},

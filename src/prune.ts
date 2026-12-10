@@ -93,19 +93,21 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 			candidates = all.filter((s) => wanted.includes(s.class));
 		}
 		const images: ImageCandidate[] = [];
+		let failures = 0;
 		for (const [name, adapter] of Object.entries(adapters)) {
-			if (options.ids?.length || !listed.has(name) || !adapter.unusedImages) continue;
+			if (options.ids?.length || !listed.has(name) || !adapter.unusedImages || !adapter.deleteImage) continue;
 			// An image freed by a Sandbox this run removes counts as unused already.
 			const removing = candidates.filter((c) => c.adapter === name).map((c) => c.id);
 			try {
 				images.push(...(await adapter.unusedImages(removing)).map((i) => ({ adapter: name, ...i })));
 			} catch (error) {
 				log(`${name}: Unused images skipped (${message(error)})`);
+				failures++;
 			}
 		}
 		if (candidates.length === 0 && images.length === 0) {
 			log("Nothing to remove.");
-			return 0;
+			return failures ? 1 : 0;
 		}
 		await Promise.all(
 			candidates.map(async (c) => {
@@ -130,7 +132,6 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 				return 0;
 			}
 		}
-		let failures = 0;
 		for (const c of candidates) failures += await destroy(adapters[c.adapter], c, log);
 		for (const i of images) failures += await deleteImage(adapters[i.adapter], i, log);
 		return failures ? 1 : 0;
@@ -188,7 +189,7 @@ async function deleteImage(adapter: SandboxAdapter, i: ImageCandidate, log: (lin
 function showImages(images: ImageCandidate[], log: (line: string) => void) {
 	if (images.length === 0) return;
 	log("Unused images");
-	for (const i of images) log(`  ${[`${i.adapter} ${i.name}`, i.builtAt && `built ${new Date(i.builtAt).toLocaleString()}`].filter(Boolean).join(" · ")}`);
+	for (const i of images) log(`  ${[`${i.adapter} ${i.name}`, i.builtAt && `built ${i.builtAt.toLocaleString()}`].filter(Boolean).join(" · ")}`);
 }
 
 function showList(candidates: Candidate[], log: (line: string) => void) {

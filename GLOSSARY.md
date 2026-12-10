@@ -41,7 +41,7 @@ The Sandbox of a root session on a charging adapter is stopped after `idleStopMi
 _Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state)
 
 **Unused image**:
-An image of the `lambda-microvm` adapter from which no Sandbox that exists now (running or stopped, on any machine) was created, or an older version of an image that a later build replaced and that no such Sandbox came from; a version still building is never one. `pi-sbx prune` deletes them, and a session that needs one again builds it again (about 100 s), even one open on another machine.
+An image of the `lambda-microvm` adapter from which no Sandbox that exists now (running or stopped, on any machine) was created, or a version of an image other than its latest successful build (an older one, or a failed build) that no such Sandbox came from; a version still building is never one. `pi-sbx prune` deletes them, and a session that needs one again builds it again (about 100 s), even one open on another machine.
 _Avoid_: stale image, dangling image, orphaned image (an Orphaned Sandbox is a different thing)
 
 **Cost estimate**:

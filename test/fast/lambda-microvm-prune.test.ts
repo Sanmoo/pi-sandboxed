@@ -152,3 +152,25 @@ test("without lambda:DeleteMicrovmImageVersion a version is skipped naming the p
 	assert.match(r.out, /lambda-microvm: pi-sbx-b: deleted/);
 	assert.deepEqual(left(), { "pi-sbx-a": ["1.0", "2.0", "3.0"] });
 });
+
+test("without lambda:ListMicrovmImageVersions the images are skipped naming the permission and setup, the Sandboxes still go, and the exit is non-zero", async () => {
+	const { adapter, microvm, left } = setup({ imageVersionListDenied: true });
+	const id = await microvm("a");
+	orphan(id);
+	const r = await run(adapter, { yes: true });
+	assert.equal(r.code, 1);
+	assert.match(r.out, /^lambda-microvm: Unused images skipped \(.*lambda:ListMicrovmImageVersions.*pi-sbx lambda-microvm-setup\)$/m);
+	assert.equal(r.lines.at(-1), `lambda-microvm: ${id}: removed`);
+	assert.deepEqual(left(), { "pi-sbx-a": ["1.0"] });
+});
+
+test("a version shown alone is deleted when its whole image has become unused since", async () => {
+	const { adapter, build, microvm, left } = setup();
+	const id = await microvm("a", true);
+	await build("a", true);
+	await build("a", true); // 2.0 is an unused older version
+	const r = await run(adapter, { confirm: async () => (await adapter.destroy(id), true) });
+	assert.equal(r.code, 0);
+	assert.equal(r.lines.at(-1), "lambda-microvm: pi-sbx-a version 2.0: deleted");
+	assert.deepEqual(left(), { "pi-sbx-a": ["1.0", "3.0"] });
+});

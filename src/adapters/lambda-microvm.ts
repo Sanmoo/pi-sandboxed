@@ -220,6 +220,15 @@ export function createLambdaMicrovmAdapter({
 	const imageNamed = async (name: string) => {
 		for await (const image of ownImages(name)) if (image.name === name) return image;
 	};
+	/** AWS call `action`, its AccessDenied turned into an error naming the permission and the setup command. */
+	const permitted = async <T>(action: string, call: () => Promise<T>) => {
+		try {
+			return await call();
+		} catch (error) {
+			if ((error as Error).name === "AccessDeniedException") throw new Error(`the AWS credentials need the lambda:${action} permission; run pi-sbx lambda-microvm-setup`);
+			throw error;
+		}
+	};
 	/**
 	 * The Unused images among `image` and its versions, the MicroVMs in `removing` counted as gone: the whole image when
 	 * no MicroVM uses it and no version is building, else each older version no MicroVM uses that is not building.
@@ -232,12 +241,12 @@ export function createLambdaMicrovmAdapter({
 			if (!GONE_STATES.includes(state) && !removing.has(microvmId)) used.add(imageVersion);
 		}
 		const versions = [];
-		for await (const version of paginate((nextToken) => client.listMicrovmImageVersions({ imageIdentifier: image.imageArn, nextToken }))) {
+		for await (const version of paginate((nextToken) => permitted("ListMicrovmImageVersions", () => client.listMicrovmImageVersions({ imageIdentifier: image.imageArn, nextToken })))) {
 			if (!DELETED_VERSION_STATES.includes(version.state ?? "")) versions.push(version);
 		}
 		const building = (v: { state?: string }) => BUILDING_STATES.includes(v.state ?? "");
 		if (used.size === 0 && !versions.some(building)) {
-			const builtAt = versions.map((v) => v.createdAt).filter((d) => d !== undefined).sort((a, b) => +new Date(a) - +new Date(b)).at(-1);
+			const builtAt = versions.map((v) => v.createdAt).filter((d) => d !== undefined).sort((a, b) => a.getTime() - b.getTime()).at(-1);
 			return [{ ref: name, name, builtAt }];
 		}
 		// A MicroVM whose version is not known might be using any of them.
@@ -551,18 +560,11 @@ export function createLambdaMicrovmAdapter({
 			// shortcut: a session between its ensureImage and its RunMicrovm uses an image no MicroVM shows yet, so it can
 			// lose it in this window (and fails with "image not found" until a retry builds it again); add a lock if that
 			// happens in practice.
-			if (!(await unusedOf(image, new Set())).some((u) => u.ref === ref)) return "in use";
+			// A version of an image now unused as a whole is unused too.
+			if (!(await unusedOf(image, new Set())).some((u) => u.ref === ref || u.ref === name)) return "in use";
 			const client = await microvms();
-			const action = imageVersion ? "DeleteMicrovmImageVersion" : "DeleteMicrovmImage";
-			try {
-				if (imageVersion) await client.deleteMicrovmImageVersion({ imageIdentifier: image.imageArn, imageVersion });
-				else await client.deleteMicrovmImage({ imageIdentifier: image.imageArn });
-			} catch (error) {
-				if ((error as Error).name === "AccessDeniedException") {
-					throw new Error(`the AWS credentials need the lambda:${action} permission; run pi-sbx lambda-microvm-setup`);
-				}
-				throw error;
-			}
+			if (imageVersion) await permitted("DeleteMicrovmImageVersion", () => client.deleteMicrovmImageVersion({ imageIdentifier: image.imageArn, imageVersion }));
+			else await permitted("DeleteMicrovmImage", () => client.deleteMicrovmImage({ imageIdentifier: image.imageArn }));
 			return "deleted";
 		},
 	};
