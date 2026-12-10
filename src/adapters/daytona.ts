@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { CostEstimateNotPermittedError, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
+import { CostEstimateNotPermittedError, type SandboxAdapter, type SandboxInfo, type UnusedImage } from "../adapter.ts";
 import { configDir } from "../config.ts";
 import { DEFAULT_IDLE_STOP_MINUTES, WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
@@ -52,6 +52,8 @@ const READ_ATTEMPTS = 3;
 const READ_RETRY_MS = 500;
 /** Image states of a build or pull still under way: waited for, not deleted. */
 const IMAGE_PENDING_STATES = ["pending", "building"];
+/** An image updated more recently may be one a session just built and has not created its Sandbox from yet. */
+const IMAGE_SETTLE_MS = 15 * 60_000;
 /**
  * Runs docker.ts's wrapper ($3) as a bash background job, so it leads its own process group (`set -m`) and the pid it
  * records first thing lets an abort kill the whole group.
@@ -89,6 +91,8 @@ interface RunOptions {
 interface DaytonaSandbox {
 	id: string;
 	state?: string;
+	/** The image it was created from; undefined for a snapshot restore. */
+	image?: { id: string };
 	refreshData(): Promise<void>;
 	start(): Promise<void>;
 	wait(options: { until: SettledState[] }): Promise<unknown>;
@@ -106,9 +110,13 @@ interface DaytonaSandbox {
 
 interface DaytonaImage {
 	id: string;
+	name?: string;
 	status: string;
 	region: string;
 	error?: string;
+	bytes?: number;
+	createdAt: string;
+	updatedAt: string;
 }
 
 /** The part of the Daytona v2 client (`daytona.v2`) this adapter uses. */
@@ -118,6 +126,7 @@ interface DaytonaClient {
 		buildFromContext(context: string, options: { name: string; region: string; cpuArch: typeof ARCH }): Promise<DaytonaImage>;
 		followBuildLogs(id: string, options: { onLogs: (chunk: string) => void; signal: AbortSignal; timeoutSeconds: number }): Promise<unknown>;
 		delete(id: string): Promise<void>;
+		iter(): AsyncIterable<DaytonaImage>;
 	};
 	create(
 		image: string,
@@ -131,7 +140,7 @@ interface DaytonaClient {
 		},
 	): Promise<DaytonaSandbox>;
 	get(id: string): Promise<DaytonaSandbox>;
-	searchIter(options: { labels: Record<string, string> }): AsyncIterable<DaytonaSandbox>;
+	searchIter(options?: { labels: Record<string, string> }): AsyncIterable<DaytonaSandbox>;
 }
 
 /** The part of `@daytona/sdk` (root and `/v2`) this adapter uses (tests pass a double). */
@@ -211,6 +220,32 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 		resuming.set(id, lookup);
 		return lookup;
 	};
+	/** Sandboxes this adapter deleted: search, eventually consistent, may still show them alive for a while. */
+	const destroyed = new Set<string>();
+	/** The ids of the images the organization's Sandboxes (any label: other tools' too) were created from. */
+	const usedImages = async (removing: Set<string>) => {
+		const used = new Set<string>();
+		for await (const sandbox of (await daytona()).searchIter()) {
+			if (GONE_STATES.includes(sandbox.state ?? "") || removing.has(sandbox.id) || destroyed.has(sandbox.id)) continue;
+			// Search may not have it yet; a read does, unless the Sandbox was restored from a snapshot.
+			if (!sandbox.image) {
+				try {
+					await sandbox.refreshData();
+				} catch (error) {
+					if ((error as { statusCode?: number }).statusCode === 404) continue;
+					throw error;
+				}
+			}
+			if (sandbox.image) used.add(sandbox.image.id);
+		}
+		return used;
+	};
+	/** A pi-sbx image no Sandbox in `used` came from, neither building nor just built. */
+	const isUnused = (image: DaytonaImage, used: Set<string>) =>
+		!!image.name?.startsWith(IMAGE_PREFIX) &&
+		!IMAGE_PENDING_STATES.includes(image.status) &&
+		Date.now() - Date.parse(image.updatedAt) >= IMAGE_SETTLE_MS &&
+		!used.has(image.id);
 
 	return {
 		name: "daytona",
@@ -358,6 +393,7 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 
 		async destroy(id) {
 			await (await get(id)).delete();
+			destroyed.add(id);
 		},
 
 		async exec(id, command, { cwd, env = {}, signal, onData }) {
@@ -466,6 +502,37 @@ export function createDaytonaAdapter({ labels = {}, sdk, fetch = globalThis.fetc
 				sandboxes.push({ id: sandbox.id, state: STOPPED_STATES.includes(state) ? "stopped" : "running" });
 			}
 			return sandboxes;
+		},
+
+		async unusedImages(removing) {
+			const used = await usedImages(new Set(removing));
+			const unused: UnusedImage[] = [];
+			for await (const image of (await daytona()).images.iter()) {
+				if (isUnused(image, used)) unused.push({ ref: image.id, name: image.name!, builtAt: new Date(image.createdAt), bytes: image.bytes });
+			}
+			return unused;
+		},
+
+		async deleteImage(ref) {
+			const { images } = await daytona();
+			const status = (error: unknown) => (error as { statusCode?: number }).statusCode;
+			const image = await retryDropped(`reading image ${ref}`, () => images.get(ref)).catch((error) => {
+				if (status(error) === 404) return undefined;
+				throw error;
+			});
+			if (!image) return "gone";
+			// shortcut: a session between its ensureImage and its create, reusing an image older than IMAGE_SETTLE_MS, can
+			// lose it here (its create fails, a retry builds it again); add a lock if that happens in practice.
+			if (!isUnused(image, await usedImages(new Set()))) return "in use";
+			try {
+				await images.delete(image.id);
+			} catch (error) {
+				// A live Sandbox the search has not shown yet.
+				if (status(error) === 409) return "in use";
+				if (status(error) === 404) return "gone";
+				throw error;
+			}
+			return "deleted";
 		},
 	};
 }

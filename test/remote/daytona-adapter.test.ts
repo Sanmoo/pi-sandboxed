@@ -34,6 +34,7 @@ if (!key) {
 		};
 		return {
 			adapter,
+			run,
 			dockerfile,
 			async cleanup() {
 				for (const { id } of await adapter.list()) await adapter.destroy(id).catch(() => {});
@@ -51,10 +52,17 @@ if (!key) {
 			// A copy unique to this run, so cleanup never deletes an image the user's sessions reuse.
 			const env = { dir: tempDir("daytona-env") };
 			writeFileSync(join(env.dir, "Dockerfile"), `${dockerfile}\n# run ${randomUUID()}\n`);
-			const id = await t.adapter.create(await t.adapter.ensureImage(env, environmentKey(env, "daytona"), () => {}));
+			const name = await t.adapter.ensureImage(env, environmentKey(env, "daytona"), () => {});
+			const built = Date.now();
+			const id = await t.adapter.create(name);
+			// prune (#101) relies on both: updatedAt moves when the build turns ready, and search shows each Sandbox's image.
+			const daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2;
+			const image = await daytona.images.get(name);
+			// Within a minute of the build's end (clock skew), not at its start: a long build counts from when it turned ready.
+			assert.ok(Date.parse(image.updatedAt) > built - 60_000, `updatedAt ${image.updatedAt} moved when the image turned ready`);
 			const dockerInfo = () => t.adapter.exec(id, "docker info >/dev/null", { cwd: "/" });
 			assert.deepEqual(await dockerInfo(), { exitCode: 0 });
-			const sandbox = await new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2.get(id);
+			const sandbox = await daytona.get(id);
 			assert.equal(sandbox.lifecyclePolicy?.idleExpirySeconds, 600);
 			assert.equal(sandbox.lifecyclePolicy?.onIdleTimeout, "stop");
 			assert.equal(sandbox.lifecyclePolicy?.onTimeout, "stop");
@@ -66,6 +74,10 @@ if (!key) {
 			assert.deepEqual(warnings, []);
 			await sandbox.refreshData();
 			assert.equal(sandbox.lifecyclePolicy?.lastActivitySource, "api", "the heartbeat reset the idle timer");
+			// Search lags behind create; the 10 s above give it time.
+			const found = [];
+			for await (const s of daytona.searchIter({ labels: { "pi-sandboxed.test": t.run } })) found.push(s.image?.id);
+			assert.deepEqual(found, [image.id], "search shows the image each Sandbox was created from");
 			await t.adapter.stop(id);
 			await t.adapter.resume(id);
 			assert.deepEqual(await dockerInfo(), { exitCode: 0 });
