@@ -200,6 +200,16 @@ export function lambdaMicrovmsDockerDouble() {
 				const items = [...vms.values()].filter((v) => v.imageArn === imageArn);
 				return { items: items.map((v) => ({ microvmId: v.id, state: v.state, imageArn: v.imageArn })) };
 			},
+			// Image deletion is exercised over the in-memory double only.
+			async listMicrovmImageVersions() {
+				throw new Error("not modelled by this double");
+			},
+			async deleteMicrovmImage() {
+				throw new Error("not modelled by this double");
+			},
+			async deleteMicrovmImageVersion() {
+				throw new Error("not modelled by this double");
+			},
 		},
 	};
 

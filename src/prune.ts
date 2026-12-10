@@ -1,6 +1,7 @@
 // `pi-sbx prune`: removes Orphaned Sandboxes (with `--all`, Resumable and unknown-owner ones too, or exactly the
-// ids given), never one in use. Which is which comes from the ownership registry (ADR-0010).
-import { formatCost, type SandboxAdapter, type SandboxInfo } from "./adapter.ts";
+// ids given), never one in use. Which is which comes from the ownership registry (ADR-0010). Without ids it also deletes
+// the Unused images of the adapters that have them (#87).
+import { formatCost, type SandboxAdapter, type SandboxInfo, type UnusedImage } from "./adapter.ts";
 import { sandboxRecordInFile } from "./lifecycle.ts";
 import { deleteEntry, pidAlive, readEntries, readEntry, type RegistryEntry } from "./registry.ts";
 
@@ -50,6 +51,10 @@ interface Candidate extends Classification {
 	cost?: number;
 }
 
+interface ImageCandidate extends UnusedImage {
+	adapter: string;
+}
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Lists, confirms and destroys; resolves to the exit code. An adapter that cannot list is skipped. */
@@ -87,7 +92,18 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 			const wanted: SandboxClass[] = options.all ? ["Orphaned", "Resumable", "unknown owner"] : ["Orphaned"];
 			candidates = all.filter((s) => wanted.includes(s.class));
 		}
-		if (candidates.length === 0) {
+		const images: ImageCandidate[] = [];
+		for (const [name, adapter] of Object.entries(adapters)) {
+			if (options.ids?.length || !listed.has(name) || !adapter.unusedImages) continue;
+			// An image freed by a Sandbox this run removes counts as unused already.
+			const removing = candidates.filter((c) => c.adapter === name).map((c) => c.id);
+			try {
+				images.push(...(await adapter.unusedImages(removing)).map((i) => ({ adapter: name, ...i })));
+			} catch (error) {
+				log(`${name}: Unused images skipped (${message(error)})`);
+			}
+		}
+		if (candidates.length === 0 && images.length === 0) {
 			log("Nothing to remove.");
 			return 0;
 		}
@@ -101,19 +117,22 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 			}),
 		);
 		showList(candidates, log);
+		showImages(images, log);
 		if (!options.yes) {
 			if (!options.confirm) {
 				log("No terminal to confirm: nothing removed. Run again with --yes to remove them.");
 				return 1;
 			}
-			const n = candidates.length;
-			if (!(await options.confirm(`Remove ${n === 1 ? "this Sandbox" : `these ${n} Sandboxes`}? [y/N] `))) {
+			const these = (n: number, one: string, many: string) => (n === 0 ? [] : [n === 1 ? `this ${one}` : `these ${n} ${many}`]);
+			const what = [...these(candidates.length, "Sandbox", "Sandboxes"), ...these(images.length, "Unused image", "Unused images")].join(" and ");
+			if (!(await options.confirm(`Remove ${what}? [y/N] `))) {
 				log("Nothing removed.");
 				return 0;
 			}
 		}
 		let failures = 0;
 		for (const c of candidates) failures += await destroy(adapters[c.adapter], c, log);
+		for (const i of images) failures += await deleteImage(adapters[i.adapter], i, log);
 		return failures ? 1 : 0;
 	} finally {
 		// Entries of Sandboxes their adapter no longer lists, even when nothing was removed. Read again: one held or
@@ -151,6 +170,25 @@ async function destroy(adapter: SandboxAdapter, c: Candidate, log: (line: string
 		log(`${name}: failed to remove: ${message(error)}`);
 		return 1;
 	}
+}
+
+/** Deletes `i` unless it is now in use (the adapter checks again); resolves to its failure count. */
+async function deleteImage(adapter: SandboxAdapter, i: ImageCandidate, log: (line: string) => void): Promise<number> {
+	const name = `${i.adapter}: ${i.name}`;
+	try {
+		const result = await adapter.deleteImage!(i.ref);
+		log(`${name}: ${{ deleted: "deleted", "in use": "skipped, in use", gone: "already gone" }[result]}`);
+		return 0;
+	} catch (error) {
+		log(`${name}: failed to delete: ${message(error)}`);
+		return 1;
+	}
+}
+
+function showImages(images: ImageCandidate[], log: (line: string) => void) {
+	if (images.length === 0) return;
+	log("Unused images");
+	for (const i of images) log(`  ${[`${i.adapter} ${i.name}`, i.builtAt && `built ${new Date(i.builtAt).toLocaleString()}`].filter(Boolean).join(" · ")}`);
 }
 
 function showList(candidates: Candidate[], log: (line: string) => void) {

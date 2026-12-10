@@ -4,7 +4,8 @@
 // commands run on the host by bash, so they must use paths relative to their cwd to stay inside it (as with the
 // temp-dir adapter). A MicroVM counts the time it runs, by `Date.now`, as the runner does through its hooks. The Price
 // List API answers with the us-east-1 list prices of spike #60, for both architectures. An image version keeps the CPU
-// configuration and resources it was built with and returns them when looked up. Every client call is recorded in `calls`.
+// configuration and resources it was built with and returns them when looked up; it has a state (a test may set one still
+// building) and when it was created. Every client call is recorded in `calls`.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
@@ -26,7 +27,9 @@ export interface MemoryImage {
 	imageArn: string;
 	name: string;
 	tags: Record<string, string>;
-	versions: { version: string; zip: Buffer; input: CreateMicrovmImageRequest | UpdateMicrovmImageRequest }[];
+	versions: { version: string; zip: Buffer; input: CreateMicrovmImageRequest | UpdateMicrovmImageRequest; state: string; createdAt: Date }[];
+	/** Versions built so far, deleted ones included: a version number is never reused. */
+	built: number;
 }
 
 export interface MemoryVm {
@@ -60,10 +63,13 @@ const PRICES: Record<string, string> = {
 export function lambdaMicrovmsMemoryDouble({
 	pricingDenied = false,
 	imageSettingsHidden = false,
+	imageVersionDeleteDenied = false,
 }: {
 	pricingDenied?: boolean;
 	/** The image version lookup leaves out the CPU configuration and resources, as a service answer might. */
 	imageSettingsHidden?: boolean;
+	/** The credentials lack lambda:DeleteMicrovmImageVersion, as those of a setup older than #87. */
+	imageVersionDeleteDenied?: boolean;
 } = {}) {
 	const objects = new Map<string, Buffer>();
 	const images = new Map<string, MemoryImage>();
@@ -90,6 +96,12 @@ export function lambdaMicrovmsMemoryDouble({
 		if (!zip) throw Object.assign(new Error(`${uri} is not in the bucket`), { name: "ValidationException" });
 		return zip;
 	};
+	const latestActive = (i: MemoryImage) => i.versions.findLast((v) => v.state === "SUCCESSFUL");
+	const newVersion = (i: MemoryImage, input: CreateMicrovmImageRequest | UpdateMicrovmImageRequest) => {
+		const version = { version: `${++i.built}.0`, zip: zipOf(input.codeArtifact?.uri), input, state: "SUCCESSFUL", createdAt: new Date() };
+		i.versions.push(version);
+		return version.version;
+	};
 	const hostPath = (id: string, path: string) => join(vm(id).root, path);
 	/** The service's rule, found building the first real image through pi-sbx (#91). */
 	const requireReadyHook = ({ hooks }: CreateMicrovmImageRequest | UpdateMicrovmImageRequest) => {
@@ -105,22 +117,22 @@ export function lambdaMicrovmsMemoryDouble({
 		},
 		async listMicrovmImages({ nameFilter = "" }) {
 			const items = [...images.values()].filter((i) => i.name.includes(nameFilter));
-			return { items: items.map((i) => ({ imageArn: i.imageArn, name: i.name, latestActiveImageVersion: i.versions.at(-1)?.version })) };
+			return { items: items.map((i) => ({ imageArn: i.imageArn, name: i.name, latestActiveImageVersion: latestActive(i)?.version })) };
 		},
 		async createMicrovmImage(input) {
 			// The service's limit, found building the first real image (#88).
 			if (input.name!.length > 64) throw Object.assign(new Error(`Value '${input.name}' at 'name' failed to satisfy constraint: Member must have length less than or equal to 64`), { name: "ValidationException" });
 			requireReadyHook(input);
 			const imageArn = `arn:aws:lambda:us-east-1:${ACCOUNT}:microvm-image:${input.name}`;
-			images.set(input.name!, { imageArn, name: input.name!, tags: input.tags ?? {}, versions: [{ version: "1.0", zip: zipOf(input.codeArtifact?.uri), input }] });
-			return { imageArn, imageVersion: "1.0" };
+			const created: MemoryImage = { imageArn, name: input.name!, tags: input.tags ?? {}, versions: [], built: 0 };
+			const imageVersion = newVersion(created, input);
+			images.set(input.name!, created);
+			return { imageArn, imageVersion };
 		},
 		async updateMicrovmImage(input) {
 			const found = image(input.imageIdentifier!);
 			requireReadyHook(input);
-			const version = `${found.versions.length + 1}.0`;
-			found.versions.push({ version, zip: zipOf(input.codeArtifact?.uri), input });
-			return { imageArn: found.imageArn, imageVersion: version };
+			return { imageArn: found.imageArn, imageVersion: newVersion(found, input) };
 		},
 		async getMicrovmImageVersion({ imageIdentifier, imageVersion }) {
 			calls.push(["getMicrovmImageVersion", { imageIdentifier, imageVersion }]);
@@ -128,19 +140,20 @@ export function lambdaMicrovmsMemoryDouble({
 			const found = versions.find((v) => v.version === imageVersion);
 			if (!found) throw notFound(`version ${imageVersion} of image ${imageIdentifier}`);
 			const { cpuConfigurations, resources } = found.input;
-			return { imageArn, imageVersion, state: "SUCCESSFUL", ...(imageSettingsHidden ? {} : { cpuConfigurations, resources }) };
+			return { imageArn, imageVersion, state: found.state, ...(imageSettingsHidden ? {} : { cpuConfigurations, resources }) };
 		},
 		async runMicrovm({ imageIdentifier, maximumDurationInSeconds }) {
 			// Unlike the image calls, RunMicrovm takes no name (#91).
 			if (!imageIdentifier?.startsWith("arn:")) throw Object.assign(new Error("Malformed ARN - doesn't start with 'arn:'"), { name: "ValidationException" });
-			const { imageArn, versions } = image(imageIdentifier!);
-			if (!versions.length) throw Object.assign(new Error(`image ${imageIdentifier} has no active version`), { name: "ValidationException" });
+			const found = image(imageIdentifier!);
+			const active = latestActive(found);
+			if (!active) throw Object.assign(new Error(`image ${imageIdentifier} has no active version`), { name: "ValidationException" });
 			const id = `microvm-${++next}`;
 			const root = tempDir("lm-microvm");
 			// The adapter's layer creates the workspace in the image.
 			mkdirSync(join(root, "workspace"));
 			const usage = { seconds: 0, since: Date.now(), starts: 1, suspends: 0 };
-			vms.set(id, { id, imageArn, imageVersion: versions.at(-1)!.version, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, proxyTokens: new Set(), startedAt: hooks.startedAt(), maximumDurationInSeconds, usage });
+			vms.set(id, { id, imageArn: found.imageArn, imageVersion: active.version, state: "RUNNING", root, endpoint: `${id}.lambda-microvms.test`, proxyTokens: new Set(), startedAt: hooks.startedAt(), maximumDurationInSeconds, usage });
 			return { microvmId: id };
 		},
 		async getMicrovm({ microvmIdentifier }) {
@@ -172,7 +185,26 @@ export function lambdaMicrovmsMemoryDouble({
 		},
 		async listMicrovms({ imageIdentifier }) {
 			const { imageArn } = image(imageIdentifier!);
-			return { items: [...vms.values()].filter((v) => v.imageArn === imageArn).map((v) => ({ microvmId: v.id, state: v.state })) };
+			const items = [...vms.values()].filter((v) => v.imageArn === imageArn);
+			return { items: items.map((v) => ({ microvmId: v.id, state: v.state, imageArn: v.imageArn, imageVersion: v.imageVersion })) };
+		},
+		async listMicrovmImageVersions({ imageIdentifier }) {
+			const { imageArn, versions } = image(imageIdentifier!);
+			return { items: versions.map(({ version, state, createdAt }) => ({ imageArn, imageVersion: version, state, createdAt })) };
+		},
+		// shortcut: whether the service refuses to delete an image a suspended MicroVM came from is unverified (#87); the
+		// double deletes it, which the adapter never asks while one exists.
+		async deleteMicrovmImage({ imageIdentifier }) {
+			images.delete(image(imageIdentifier!).name);
+			return {};
+		},
+		async deleteMicrovmImageVersion({ imageIdentifier, imageVersion }) {
+			if (imageVersionDeleteDenied) throw Object.assign(new Error("not authorized to perform: lambda:DeleteMicrovmImageVersion"), { name: "AccessDeniedException" });
+			const found = image(imageIdentifier!);
+			const index = found.versions.findIndex((v) => v.version === imageVersion);
+			if (index < 0) throw notFound(`version ${imageVersion} of image ${imageIdentifier}`);
+			found.versions.splice(index, 1);
+			return {};
 		},
 	};
 

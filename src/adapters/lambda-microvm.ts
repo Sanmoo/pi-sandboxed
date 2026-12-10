@@ -12,10 +12,13 @@ import { fileURLToPath } from "node:url";
 import type {
 	CreateMicrovmAuthTokenRequest,
 	CreateMicrovmImageRequest,
+	DeleteMicrovmImageInput,
+	DeleteMicrovmImageVersionInput,
 	GetMicrovmImageVersionInput,
 	GetMicrovmRequest,
 	ListManagedMicrovmImagesInput,
 	ListMicrovmImagesRequest,
+	ListMicrovmImageVersionsInput,
 	ListMicrovmsRequest,
 	ResumeMicrovmRequest,
 	RunMicrovmRequest,
@@ -25,7 +28,7 @@ import type {
 } from "@aws-sdk/client-lambda-microvms";
 import type { GetProductsRequest, GetProductsResponse } from "@aws-sdk/client-pricing";
 import type { DeleteObjectRequest, PutObjectCommandInput } from "@aws-sdk/client-s3";
-import { ARCHITECTURES, BASELINE_MIB, CostEstimateNotPermittedError, DEFAULT_IMAGE, type ImageSettings, MEMORY_SIZES, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
+import { ARCHITECTURES, BASELINE_MIB, CostEstimateNotPermittedError, DEFAULT_IMAGE, type ImageSettings, MEMORY_SIZES, type SandboxAdapter, type SandboxInfo, type UnusedImage } from "../adapter.ts";
 import { configDir, type LambdaMicrovmConfig, readConfig } from "../config.ts";
 import { DEFAULT_IDLE_STOP_MINUTES, WORKSPACE } from "../sandbox.ts";
 import { zip } from "../zip.ts";
@@ -67,6 +70,9 @@ const PRICING_REGION = "us-east-1";
 const PINGS_PER_IDLE_INTERVAL = 5;
 const GONE_STATES = ["TERMINATING", "TERMINATED"];
 const STOPPED_STATES = ["SUSPENDED"];
+/** Image versions still building; their image's session is waiting for them. */
+const BUILDING_STATES = ["PENDING", "IN_PROGRESS"];
+const DELETED_VERSION_STATES = ["DELETING", "DELETED"];
 
 /** The part of `@aws-sdk/client-lambda-microvms`' `LambdaMicrovms` this adapter uses (tests pass a double). */
 export interface MicrovmsClient {
@@ -96,7 +102,13 @@ export interface MicrovmsClient {
 	suspendMicrovm(input: SuspendMicrovmRequest): Promise<unknown>;
 	resumeMicrovm(input: ResumeMicrovmRequest): Promise<unknown>;
 	terminateMicrovm(input: TerminateMicrovmRequest): Promise<unknown>;
-	listMicrovms(input: ListMicrovmsRequest): Promise<{ items?: { microvmId?: string; state?: string }[]; nextToken?: string }>;
+	listMicrovms(input: ListMicrovmsRequest): Promise<{ items?: { microvmId?: string; state?: string; imageVersion?: string }[]; nextToken?: string }>;
+	listMicrovmImageVersions(input: ListMicrovmImageVersionsInput): Promise<{
+		items?: { imageVersion?: string; state?: string; createdAt?: Date }[];
+		nextToken?: string;
+	}>;
+	deleteMicrovmImage(input: DeleteMicrovmImageInput): Promise<unknown>;
+	deleteMicrovmImageVersion(input: DeleteMicrovmImageVersionInput): Promise<unknown>;
 }
 
 /** The part of `@aws-sdk/client-s3`'s `S3` this adapter uses. */
@@ -207,6 +219,32 @@ export function createLambdaMicrovmAdapter({
 	/** The adapter's image named exactly `name`, if any. */
 	const imageNamed = async (name: string) => {
 		for await (const image of ownImages(name)) if (image.name === name) return image;
+	};
+	/**
+	 * The Unused images among `image` and its versions, the MicroVMs in `removing` counted as gone: the whole image when
+	 * no MicroVM uses it and no version is building, else each older version no MicroVM uses that is not building.
+	 */
+	const unusedOf = async (image: { imageArn?: string; name?: string; latestActiveImageVersion?: string }, removing: Set<string>): Promise<UnusedImage[]> => {
+		const client = await microvms();
+		const name = image.name!;
+		const used = new Set<string | undefined>();
+		for await (const { microvmId = "", state = "", imageVersion } of paginate((nextToken) => client.listMicrovms({ imageIdentifier: image.imageArn, nextToken }))) {
+			if (!GONE_STATES.includes(state) && !removing.has(microvmId)) used.add(imageVersion);
+		}
+		const versions = [];
+		for await (const version of paginate((nextToken) => client.listMicrovmImageVersions({ imageIdentifier: image.imageArn, nextToken }))) {
+			if (!DELETED_VERSION_STATES.includes(version.state ?? "")) versions.push(version);
+		}
+		const building = (v: { state?: string }) => BUILDING_STATES.includes(v.state ?? "");
+		if (used.size === 0 && !versions.some(building)) {
+			const builtAt = versions.map((v) => v.createdAt).filter((d) => d !== undefined).sort((a, b) => +new Date(a) - +new Date(b)).at(-1);
+			return [{ ref: name, name, builtAt }];
+		}
+		// A MicroVM whose version is not known might be using any of them.
+		if (used.has(undefined)) return [];
+		return versions
+			.filter((v) => !used.has(v.imageVersion) && v.imageVersion !== image.latestActiveImageVersion && !building(v))
+			.map((v) => ({ ref: `${name}:${v.imageVersion}`, name: `${name} version ${v.imageVersion}`, builtAt: v.createdAt }));
 	};
 	const baseImageArn = async () => {
 		const client = await microvms();
@@ -498,6 +536,34 @@ export function createLambdaMicrovmAdapter({
 				}
 			}
 			return sandboxes;
+		},
+
+		async unusedImages(removing) {
+			const unused: UnusedImage[] = [];
+			for await (const image of ownImages()) unused.push(...(await unusedOf(image, new Set(removing))));
+			return unused;
+		},
+
+		async deleteImage(ref) {
+			const [name, imageVersion] = ref.split(":");
+			const image = await imageNamed(name);
+			if (!image) return "gone";
+			// shortcut: a session between its ensureImage and its RunMicrovm uses an image no MicroVM shows yet, so it can
+			// lose it in this window (and fails with "image not found" until a retry builds it again); add a lock if that
+			// happens in practice.
+			if (!(await unusedOf(image, new Set())).some((u) => u.ref === ref)) return "in use";
+			const client = await microvms();
+			const action = imageVersion ? "DeleteMicrovmImageVersion" : "DeleteMicrovmImage";
+			try {
+				if (imageVersion) await client.deleteMicrovmImageVersion({ imageIdentifier: image.imageArn, imageVersion });
+				else await client.deleteMicrovmImage({ imageIdentifier: image.imageArn });
+			} catch (error) {
+				if ((error as Error).name === "AccessDeniedException") {
+					throw new Error(`the AWS credentials need the lambda:${action} permission; run pi-sbx lambda-microvm-setup`);
+				}
+				throw error;
+			}
+			return "deleted";
 		},
 	};
 }
