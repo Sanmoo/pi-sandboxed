@@ -42,8 +42,15 @@ export interface LizardSnapshot {
 	error?: string | null;
 }
 
+export interface LizardProject {
+	id: string;
+	name: string;
+}
+
 /** What the lizard adapter calls; tests pass a double. */
 export interface LizardClient {
+	/** The account's projects; `lizard-setup` also uses it to check the key (401 when invalid). */
+	listProjects(): Promise<LizardProject[]>;
 	createSandbox(input: {
 		projectId: string;
 		region: string;
@@ -110,6 +117,7 @@ export function createLizardClient(apiKey: string, fetch: typeof globalThis.fetc
 	};
 	const sandbox = (id: string) => `/api/sandboxes/${encodeURIComponent(id)}`;
 	return {
+		listProjects: () => call("GET", "/api/projects"),
 		createSandbox: (input) => call("POST", "/api/sandboxes", input),
 		getSandbox: (id) => call("GET", sandbox(id)),
 		pauseSandbox: async (id) => void (await call("POST", `${sandbox(id)}/pause`)),

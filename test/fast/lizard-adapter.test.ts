@@ -90,6 +90,10 @@ test("the trial's refusals name their cause; on the build, that the build Sandbo
 	await assert.rejects(adapter.create(image), /TRIAL_SANDBOX_REGION.*US regions.*us-east-1/);
 	double.refusals.set("createSandbox", new LizardApiError(402, { status: "no_plan" }, "refused"));
 	await assert.rejects(adapter.create(image), /no trial or plan/);
+	double.refusals.set("createSandbox", new LizardApiError(403, { code: "TRIAL_SANDBOX_SIZE", allowedSizes: ["small", "mini", "nano"] }, "refused"));
+	await assert.rejects(adapter.create(image, undefined, "medium"), /TRIAL_SANDBOX_SIZE.*size medium is not allowed.*"size" in the Sandbox profile/);
+	double.refusals.set("createSandbox", new LizardApiError(403, { code: "SANDBOX_SIZE_NOT_ALLOWED" }, "refused"));
+	await assert.rejects(adapter.create(image, undefined, "big"), /SANDBOX_SIZE_NOT_ALLOWED.*size big is not allowed/);
 });
 
 test("create restores the snapshot in small with the adapter's metadata and a 1 h deadline, then starts the runner in the chroot", async () => {
@@ -218,7 +222,7 @@ test("without the lizard block or LIZARD_API_KEY nothing is called and the error
 	const double = lizardMemoryDouble();
 	process.env.PI_SBX_CONFIG_DIR = tempDir("config");
 	const unset = createLizardAdapter({ client: double.client });
-	await assert.rejects(unset.ensureImage(environment(), KEY, () => {}), /lizard adapter is not set up: add "lizard": \{"projectId".*"region": "us-east-1"\} to .*config\.json.*LIZARD_API_KEY/);
+	await assert.rejects(unset.ensureImage(environment(), KEY, () => {}), /lizard adapter is not set up: run pi-sbx lizard-setup/);
 	delete process.env.LIZARD_API_KEY;
 	try {
 		await assert.rejects(adapterOver(double).ensureImage(environment(), KEY, () => {}), /LIZARD_API_KEY/);
