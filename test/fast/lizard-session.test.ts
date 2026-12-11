@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createLizardAdapter } from "../../src/adapters/lizard.ts";
 import type { LizardConfig } from "../../src/config.ts";
 import { createExtension } from "../../src/index.ts";
@@ -33,14 +34,16 @@ function repository(files: Record<string, string>) {
 function open(
 	double: ReturnType<typeof lizardMemoryDouble>,
 	config: string,
-	options: { env?: Record<string, string | undefined>; cwd?: string; answers?: boolean[] } = {},
+	options: { env?: Record<string, string | undefined>; cwd?: string; answers?: boolean[]; persist?: boolean; sessionFile?: string; keepAliveMs?: number } = {},
 ) {
-	const adapter = createLizardAdapter({ client: double.client, pollMs: 5 });
+	const adapter = createLizardAdapter({ client: double.client, pollMs: 5, keepAliveMs: options.keepAliveMs });
 	return startSeam1({
 		extensions: [createExtension({ lizard: adapter })],
 		env: { PI_SBX: "1", PI_SBX_ADAPTER: "lizard", PI_SBX_PROFILE: undefined, PI_SBX_CONFIG_DIR: config, LIZARD_API_KEY: "liz_test", ...options.env },
 		cwd: options.cwd,
 		answers: options.answers,
+		persist: options.persist,
+		sessionFile: options.sessionFile,
 	});
 }
 
@@ -119,4 +122,90 @@ test("a project profile choosing lizard asks for consent once, as a remote bille
 	await second.dispose();
 	assert.equal(errors(second), "");
 	assert.deepEqual(second.ui.prompts, [], "the consent is saved");
+});
+
+/** A tiny idleStopMinutes (about 120 ms) stands in for mocked timers, as in idle-stop.test.ts. */
+const MINUTES = 0.002;
+const INTERVAL_MS = MINUTES * 60_000;
+
+async function until(what: string, condition: () => boolean, timeoutMs = 3000) {
+	const deadline = Date.now() + timeoutMs;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}`);
+		await sleep(10);
+	}
+}
+
+const deadlinePushes = (double: ReturnType<typeof lizardMemoryDouble>) => double.calls.filter(([method]) => method === "setTimeout").length;
+
+test("keepAlive pushes the deadline through a silent exec; idle stop pauses the Sandbox, which then gets no keepAlive, and the next use resumes it with its runner", async () => {
+	const double = lizardMemoryDouble();
+	const h = await open(double, configDir({ lizard: CONFIG, idleStopMinutes: MINUTES }), { keepAliveMs: INTERVAL_MS / 4 });
+	try {
+		assert.equal(errors(h), "");
+		const sandbox = [...double.sandboxes.values()].find((s) => s.input.snapshotId)!;
+		assert.equal((await h.callTool("bash", { command: "echo kept > file" })).isError, false);
+
+		const before = deadlinePushes(double);
+		const silent = await h.callTool("bash", { command: `sleep ${(INTERVAL_MS * 4) / 1000}` });
+		assert.equal(silent.isError, false, silent.text);
+		assert.ok(deadlinePushes(double) >= before + 3, "the deadline is pushed during the exec");
+		assert.equal(sandbox.status, "running", "not paused during the exec");
+
+		await until("the idle stop", () => sandbox.status === "paused" && /^sbx · lizard · stopped \(idle\)$/.test(h.ui.statuses.get("pi-sbx") ?? ""));
+		const count = deadlinePushes(double);
+		await sleep(INTERVAL_MS);
+		assert.equal(deadlinePushes(double), count, "no keepAlive once paused");
+
+		const back = await h.callTool("bash", { command: "cat file" });
+		assert.equal(back.isError, false, back.text);
+		assert.equal(back.text, "kept\n");
+		assert.equal(sandbox.status, "running");
+		await until("keepAlive again", () => deadlinePushes(double) > count);
+	} finally {
+		await h.dispose();
+	}
+});
+
+test("a Sandbox that expired is recreated from the checkout on the next use, telling the state was lost", async () => {
+	const double = lizardMemoryDouble();
+	const h = await open(double, configDir());
+	try {
+		const old = [...double.sandboxes.values()].find((s) => s.input.snapshotId)!;
+		assert.equal((await h.callTool("bash", { command: "echo old > marker" })).isError, false);
+		// Lizard deletes a Sandbox at its deadline: it answers 404 from then on.
+		old.status = "deleted";
+		const cut = await h.callTool("bash", { command: "true" });
+		assert.equal(cut.isError, true);
+		assert.match(cut.text, /Sandbox ended.*new one was created from the checkout/is);
+		const fresh = await h.callTool("bash", { command: "cat marker 2>/dev/null || echo fresh" });
+		assert.equal(fresh.text, "fresh\n");
+		const warnings = h.ui.notifications.filter((n) => n.type === "warning").map((n) => n.message);
+		assert.match(warnings.join("\n"), new RegExp(`previous Sandbox.*${old.id}.*state was lost`));
+	} finally {
+		await h.dispose();
+	}
+});
+
+test("reopening a session finds its paused Sandbox and resumes it", async () => {
+	const double = lizardMemoryDouble();
+	const config = configDir();
+	const h = await open(double, config, { persist: true });
+	let id: string;
+	try {
+		id = [...double.sandboxes.values()].find((s) => s.input.snapshotId)!.id;
+		assert.equal((await h.callTool("bash", { command: "echo kept > file" })).isError, false);
+	} finally {
+		await h.dispose();
+	}
+	assert.equal(double.sandboxes.get(id)!.status, "paused");
+
+	const reopened = await open(double, config, { sessionFile: h.sessionFile });
+	try {
+		assert.match(reopened.ui.notifications.map((n) => n.message).join("\n"), new RegExp(`reattached ${id}`));
+		const back = await reopened.callTool("bash", { command: "cat file" });
+		assert.equal(back.text, "kept\n");
+	} finally {
+		await reopened.dispose();
+	}
 });

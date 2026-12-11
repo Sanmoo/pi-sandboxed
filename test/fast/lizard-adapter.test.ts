@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createLizardAdapter, LIFETIME_MS, START_RUNNER } from "../../src/adapters/lizard.ts";
 import { LizardApiError } from "../../src/adapters/lizard-api.ts";
 import type { LizardConfig } from "../../src/config.ts";
@@ -172,6 +173,45 @@ test("stop pauses, resume starts the runner again, destroy kills; list confirms 
 	await adapter.destroy(id);
 	assert.equal(double.sandboxes.get(id)?.status, "deleted");
 	assert.deepEqual((await adapter.list()).map((s) => s.id), [other]);
+});
+
+test("keepAlive pushes the deadline to now + 1 h on each beat, warns and retries on failure, stops on release and gives up quietly at the trial's cap", async () => {
+	const double = lizardMemoryDouble();
+	const adapter = createLizardAdapter({ config: () => CONFIG, client: double.client, pollMs: 5, keepAliveMs: 20 });
+	const id = await adapter.create(await adapter.ensureImage(environment(), KEY, () => {}));
+	const beats = () => called(double, "setTimeout");
+	const until = async (what: string, condition: () => boolean) => {
+		const deadline = Date.now() + 3000;
+		while (!condition()) {
+			if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}`);
+			await sleep(5);
+		}
+	};
+	const warnings: string[] = [];
+	let release = adapter.keepAlive!(id, (message) => warnings.push(message));
+	await until("two beats", () => beats().length >= 2);
+	assert.deepEqual(beats()[0], [id, LIFETIME_MS]);
+
+	double.refusals.set("setTimeout", new LizardApiError(500, { error: "boom" }, "boom"));
+	await until("a warning", () => warnings.length > 0);
+	assert.match(warnings[0], /keepAlive.*Lizard Sandbox.*boom/);
+	double.refusals.delete("setTimeout");
+	let count = beats().length;
+	await until("beats again", () => beats().length > count);
+	release();
+	count = beats().length;
+	await sleep(60);
+	assert.equal(beats().length, count, "no beat after release");
+
+	warnings.length = 0;
+	double.refusals.set("setTimeout", new LizardApiError(403, { error: "TRIAL_SANDBOX_LIFETIME", maxTimeoutMs: LIFETIME_MS }, "capped"));
+	release = adapter.keepAlive!(id, (message) => warnings.push(message));
+	await until("a beat", () => beats().length > count);
+	count = beats().length;
+	await sleep(60);
+	release();
+	assert.equal(beats().length, count, "given up at the cap");
+	assert.deepEqual(warnings, []);
 });
 
 test("without the lizard block or LIZARD_API_KEY nothing is called and the error says what is missing", async () => {

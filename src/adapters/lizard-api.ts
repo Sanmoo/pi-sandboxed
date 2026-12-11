@@ -62,6 +62,8 @@ export interface LizardClient {
 	resumeSandbox(id: string): Promise<void>;
 	/** A Sandbox already gone is no error. */
 	killSandbox(id: string): Promise<void>;
+	/** Sets the Sandbox's remaining life from now (its deadline). */
+	setTimeout(id: string, timeoutMs: number): Promise<void>;
 	exposePort(id: string, port: number): Promise<{ hostname: string; accessToken: string }>;
 	/** The native exec, for short calls only (the service kills a command at 600 s); a string runs through a shell. */
 	exec(id: string, cmd: string | string[], options?: { workdir?: string; timeoutMs?: number }): Promise<{ stdout: string; stderr: string; exitCode: number }>;
@@ -113,6 +115,7 @@ export function createLizardClient(apiKey: string, fetch: typeof globalThis.fetc
 		pauseSandbox: async (id) => void (await call("POST", `${sandbox(id)}/pause`)),
 		resumeSandbox: async (id) => void (await call("POST", `${sandbox(id)}/resume`)),
 		killSandbox: async (id) => void (await call("DELETE", sandbox(id), undefined, true)),
+		setTimeout: async (id, timeoutMs) => void (await call("POST", `${sandbox(id)}/timeout`, { timeoutMs })),
 		exposePort: (id, port) => call("POST", `${sandbox(id)}/expose/${port}`),
 		exec: (id, cmd, { workdir, timeoutMs } = {}) => call("POST", `${sandbox(id)}/exec`, { cmd, workdir, timeoutMs }),
 		writeFile: async (id, path, data) => void (await call("POST", `${sandbox(id)}/files`, { path, content: data.toString("base64"), encoding: "base64" })),

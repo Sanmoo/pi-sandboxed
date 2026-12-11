@@ -141,6 +141,9 @@ export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2
 			found.proxy?.close();
 			found.status = "deleted";
 		},
+		async setTimeout(id) {
+			sandbox(id);
+		},
 		async exposePort(id) {
 			const found = sandbox(id);
 			if (!found.proxy) await startProxy(found);

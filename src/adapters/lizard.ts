@@ -38,6 +38,8 @@ const SNAPSHOT_HASH_CHARS = 24;
 export const SNAPSHOT_LABEL = "pi-sandboxed.snapshot";
 /** Every Sandbox's deadline from its creation; Lizard deletes it then unless moved (the trial's maximum). */
 export const LIFETIME_MS = 3_600_000;
+/** How often keepAlive moves the deadline to now + LIFETIME_MS: a lost host leaves the Sandbox at most LIFETIME_MS. */
+const KEEP_ALIVE_MS = 5 * 60_000;
 /** The size of every Sandbox, build included: the trial's largest. */
 export const SIZE = "small";
 /** The native exec's own limit for the short calls the adapter makes. */
@@ -100,6 +102,8 @@ export interface LizardAdapterOptions {
 	snapshotPrefix?: string;
 	/** Interval of the waits for a state, the build and the runner; tests shorten it. */
 	pollMs?: number;
+	/** keepAlive's interval; tests shorten it. */
+	keepAliveMs?: number;
 }
 
 /** The user config's `lizard` block; without it the adapter cannot run, and the error shows the block it expects. */
@@ -164,7 +168,7 @@ function explained(error: unknown, during: "build" | "create" | "resume", region
 	return why ? new Error(`Lizard refused ${what} (${error.code ?? `HTTP ${error.status}`}): ${why}`, { cause: error }) : error;
 }
 
-export function createLizardAdapter({ config = lizardConfig, client: injected, snapshotPrefix = SNAPSHOT_PREFIX, pollMs = 1000 }: LizardAdapterOptions = {}): SandboxAdapter {
+export function createLizardAdapter({ config = lizardConfig, client: injected, snapshotPrefix = SNAPSHOT_PREFIX, pollMs = 1000, keepAliveMs = KEEP_ALIVE_MS }: LizardAdapterOptions = {}): SandboxAdapter {
 	/** The config block and the client, checked on each use: both may be missing when the adapter is registered. */
 	const settings = () => {
 		const { projectId, region } = config();
@@ -356,6 +360,31 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			await client.resumeSandbox(id).catch((error) => Promise.reject(explained(error, "resume", region)));
 			await waitFor(client, id, "running");
 			await startRunner(client, id);
+		},
+
+		// Lizard's own idle pause stays off (it paused during a silent command, ADR-0014): the session's Idle stop pauses
+		// the Sandbox, and while the session holds it, its deadline moves so that a lost host leaves it for at most 1 h.
+		keepAlive(id, warn) {
+			let released = false;
+			let timer: NodeJS.Timeout | undefined;
+			// The next beat is scheduled only once this one settles, so a slow one is never overlapped.
+			const beat = async () => {
+				try {
+					await settings().client.setTimeout(id, LIFETIME_MS);
+				} catch (error) {
+					// The trial caps a Sandbox's life at 1 h: past it the deadline cannot move, and the Sandbox ends then.
+					if (error instanceof LizardApiError && error.code === "TRIAL_SANDBOX_LIFETIME") return;
+					if (!released) warn(`pi-sbx · keepAlive of Lizard Sandbox ${id} failed, retrying in ${keepAliveMs / 1000}s: ${(error as Error).message}`);
+				}
+				if (released) return;
+				timer = setTimeout(beat, keepAliveMs);
+				timer.unref();
+			};
+			void beat();
+			return () => {
+				released = true;
+				clearTimeout(timer);
+			};
 		},
 
 		async destroy(id) {
