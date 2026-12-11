@@ -17,7 +17,7 @@ A directory holding a Dockerfile, the whole build context of a Sandbox image: on
 _Avoid_: devcontainer, image definition, template; and Lizard's "environment" (a set of variables) is a different thing
 
 **Sandbox profile**:
-A named choice of Sandbox adapter and Sandbox environment, of what a new Sandbox receives besides the checkout, and of its image settings, declared by a repository, one of which is its default.
+A named choice of Sandbox adapter and Sandbox environment, of what a new Sandbox receives besides the checkout, of its image settings, and, for `lizard`, of its size (`nano`, `mini`, `small`, `medium`, `large` or `big`, `small` by default), declared by a repository, one of which is its default. The size applies when the Sandbox is created from the image and is not part of the Environment key: changing it rebuilds nothing.
 _Avoid_: preset, mode, config
 
 **Image settings**:

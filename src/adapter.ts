@@ -21,6 +21,11 @@ export interface ImageSettings {
 	memoryMiB: (typeof MEMORY_SIZES)[number];
 }
 
+/** The sizes of a Lizard Sandbox, set by a `lizard` profile's `size` (ADR-0014); not part of the Environment key. */
+export const LIZARD_SIZES = ["nano", "mini", "small", "medium", "large", "big"] as const;
+export type LizardSize = (typeof LIZARD_SIZES)[number];
+export const DEFAULT_LIZARD_SIZE: LizardSize = "small";
+
 /** The image settings of a profile that sets none, the implicit profile and an ad hoc `--adapter` included. */
 export const DEFAULT_IMAGE: ImageSettings = { architecture: "arm64", memoryMiB: BASELINE_MIB };
 
@@ -84,9 +89,10 @@ export interface SandboxAdapter {
 	): Promise<string>;
 	/**
 	 * Creates and starts a Sandbox from an image; returns its id. `idleStopMinutes` (undefined: the adapter's default)
-	 * is for adapters that implement `keepAlive`; the others ignore it.
+	 * is for adapters that implement `keepAlive`; `size` (undefined: the adapter's default) is the profile's, for the
+	 * adapter that has one (lizard); the others ignore them.
 	 */
-	create(image: string, idleStopMinutes?: number): Promise<string>;
+	create(image: string, idleStopMinutes?: number, size?: LizardSize): Promise<string>;
 	stop(id: string): Promise<void>;
 	resume(id: string): Promise<void>;
 	destroy(id: string): Promise<void>;
