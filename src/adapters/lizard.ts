@@ -12,12 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
+import type { SandboxAdapter, SandboxInfo, UnusedImage } from "../adapter.ts";
 import { configDir, type LizardConfig, readConfig } from "../config.ts";
 import { readEntries } from "../registry.ts";
 import { ADAPTER_LABEL } from "./docker.ts";
 import { frames, RUNNER_PORT, RUNNER_SOURCE } from "./lambda-microvm.ts";
-import { createLizardClient, type LizardClient, LizardApiError } from "./lizard-api.ts";
+import { createLizardClient, type LizardClient, LizardApiError, type LizardSandboxInfo } from "./lizard-api.ts";
 
 const NAME = "lizard";
 /** Where a snapshot holds the Sandbox environment's root filesystem, and where the runner is chrooted. */
@@ -50,6 +50,8 @@ const BUILD_TIMEOUT_MS = 60 * 60_000;
 const RUNNER_TIMEOUT_MS = 30_000;
 const FAILED_STATES = ["failed", "stopped", "deleted", "killed"];
 const FAILED_SNAPSHOT_STATES = ["failed", "paused", "suspended"];
+/** A snapshot still being taken, by a session's ensureImage: not an Unused image yet. */
+const TAKING_SNAPSHOT_STATES = ["building", "warming"];
 
 /** Runs the image's build; logged to BUILD_LOG by the command that starts it, which writes BUILD_EXIT at the end. */
 const BUILD_SCRIPT = `set -eu
@@ -289,6 +291,33 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 		}
 	};
 
+	/**
+	 * The adapter's Sandboxes with their info: the API's list omits the metadata (spike #105), so the registry and this
+	 * process name the candidates and getSandbox confirms them.
+	 */
+	const owned = async () => {
+		const { client } = settings();
+		const ids = new Set([...created, ...readEntries().filter((e) => e.adapter === NAME).map((e) => e.sandboxId)]);
+		const sandboxes: { id: string; info: LizardSandboxInfo }[] = [];
+		for (const id of ids) {
+			const info = await client.getSandbox(id).catch((error) => {
+				if (error instanceof LizardApiError && error.status === 404) return undefined;
+				throw error;
+			});
+			// A killed or expired Sandbox is gone: the next use creates a new one.
+			if (!info || info.metadata?.[ADAPTER_LABEL] !== NAME || FAILED_STATES.includes(info.status ?? "")) continue;
+			sandboxes.push({ id, info });
+		}
+		return sandboxes;
+	};
+	/**
+	 * The snapshots the adapter's Sandboxes, running or paused, were restored from; those in `removing` count as gone.
+	 * shortcut: only the Sandboxes `owned` knows (registry and this process) count, so a Sandbox of another machine does
+	 * not keep its snapshot; list the project's Sandboxes with getSandbox each if several machines share a project.
+	 */
+	const snapshotsInUse = async (removing: string[]) =>
+		new Set((await owned()).filter(({ id }) => !removing.includes(id)).map(({ info }) => info.metadata?.[SNAPSHOT_LABEL]));
+
 	return {
 		name: NAME,
 		contract: ["python3"],
@@ -408,21 +437,31 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			return runner(id, "GET", `/receive?path=${encodeURIComponent(source)}`);
 		},
 
-		async list() {
+		async list(): Promise<SandboxInfo[]> {
+			return (await owned()).map(({ id, info }) => ({ id, state: info.status === "paused" ? "stopped" : "running" }));
+		},
+
+		// Snapshots are billed per GB-month; the API tells no size, so an Unused image shows none.
+		async unusedImages(removing) {
+			const { projectId, client } = settings();
+			const used = await snapshotsInUse(removing);
+			return (await client.listSnapshots(projectId))
+				.filter((s) => s.name.startsWith(snapshotPrefix) && !TAKING_SNAPSHOT_STATES.includes(s.status) && !used.has(s.id))
+				.map((s): UnusedImage => ({ ref: s.id, name: s.name, builtAt: new Date(s.createdAt) }));
+		},
+
+		async deleteImage(ref) {
 			const { client } = settings();
-			// The API's list omits the metadata (spike #105): the registry and this process name the candidates, getSandbox confirms them.
-			const ids = new Set([...created, ...readEntries().filter((e) => e.adapter === NAME).map((e) => e.sandboxId)]);
-			const sandboxes: SandboxInfo[] = [];
-			for (const id of ids) {
-				const info = await client.getSandbox(id).catch((error) => {
-					if (error instanceof LizardApiError && error.status === 404) return undefined;
-					throw error;
-				});
-				// A killed or expired Sandbox is gone: the next use creates a new one.
-				if (!info || info.metadata?.[ADAPTER_LABEL] !== NAME || FAILED_STATES.includes(info.status ?? "")) continue;
-				sandboxes.push({ id, state: info.status === "paused" ? "stopped" : "running" });
-			}
-			return sandboxes;
+			const snapshot = await client.getSnapshot(ref).catch((error) => {
+				if (error instanceof LizardApiError && error.status === 404) return undefined;
+				throw error;
+			});
+			if (!snapshot) return "gone";
+			// shortcut: a session between its ensureImage and its create uses a snapshot no Sandbox shows yet, so it can
+			// lose it in this window (its create fails until a retry builds it again); add a lock if that happens in practice.
+			if ((await snapshotsInUse([])).has(ref)) return "in use";
+			await client.deleteSnapshot(ref);
+			return "deleted";
 		},
 	};
 }
