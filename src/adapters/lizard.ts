@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { DEFAULT_LIZARD_SIZE, type SandboxAdapter, type SandboxInfo, UnusedImage } from "../adapter.ts";
+import { DEFAULT_LIZARD_SIZE, type SandboxAdapter, type SandboxInfo, type UnusedImage } from "../adapter.ts";
 import { configDir, type LizardConfig, readConfig } from "../config.ts";
 import { readEntries } from "../registry.ts";
 import { ADAPTER_LABEL } from "./docker.ts";
