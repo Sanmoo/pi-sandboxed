@@ -17,7 +17,7 @@ import { configDir, type LizardConfig, readConfig } from "../config.ts";
 import { readEntries } from "../registry.ts";
 import { ADAPTER_LABEL } from "./docker.ts";
 import { frames, RUNNER_PORT, RUNNER_SOURCE } from "./lambda-microvm.ts";
-import { createLizardClient, type LizardClient, LizardApiError, type LizardSandboxInfo } from "./lizard-api.ts";
+import { createLizardClient, gone404, type LizardClient, LizardApiError, type LizardSandboxInfo } from "./lizard-api.ts";
 
 const NAME = "lizard";
 /** Where a snapshot holds the Sandbox environment's root filesystem, and where the runner is chrooted. */
@@ -41,7 +41,7 @@ export const LIFETIME_MS = 3_600_000;
 /** How often keepAlive moves the deadline to now + LIFETIME_MS: a lost host leaves the Sandbox at most LIFETIME_MS. */
 const KEEP_ALIVE_MS = 5 * 60_000;
 /** The size of the build Sandbox: the trial's largest. A session's Sandbox takes its profile's size. */
-export const SIZE = "small";
+export const BUILD_SIZE = "small";
 /** The native exec's own limit for the short calls the adapter makes. */
 const SHORT_CALL_MS = 120_000;
 /** A Sandbox reaches its state in about 2 s, a snapshot in 26 to 81 s (spike #105); these bound a stuck one. */
@@ -150,10 +150,13 @@ export function lizardConfig(): LizardConfig {
 	return config;
 }
 
-/** `LIZARD_API_KEY`; without it the adapter cannot run. */
+/** Whether `LIZARD_API_KEY` is set, for callers that skip the adapter without it. */
+export const hasLizardApiKey = () => Boolean(process.env.LIZARD_API_KEY);
+
+/** `LIZARD_API_KEY`; without it the adapter cannot run, and the error points to `pi-sbx lizard-setup`. */
 export function lizardApiKey(): string {
 	const key = process.env.LIZARD_API_KEY;
-	if (!key) throw new Error("the lizard adapter needs your Lizard API key in LIZARD_API_KEY");
+	if (!key) throw new Error("the lizard adapter needs your Lizard API key in LIZARD_API_KEY: set it and run pi-sbx lizard-setup");
 	return key;
 }
 
@@ -172,8 +175,8 @@ function buildContext(dir: string): Buffer {
 	}
 }
 
-/** What a Lizard refusal means for the user, by its code; `during` is what was refused, at `size`. */
-function explained(error: unknown, during: "build" | "create" | "resume", region: string, size = SIZE): unknown {
+/** What a Lizard refusal means for the user, by its code; `during` is what was refused, at `size` when known. */
+function explained(error: unknown, during: "build" | "create" | "resume", region: string, size?: string): unknown {
 	if (!(error instanceof LizardApiError)) return error;
 	const what = { build: "the image's build Sandbox", create: "the Sandbox", resume: "resuming the Sandbox" }[during];
 	const why = (() => {
@@ -184,7 +187,7 @@ function explained(error: unknown, during: "build" | "create" | "resume", region
 					: "the trial runs one Small Sandbox at a time and another one is running: stop or close that session, then try again";
 			case "TRIAL_SANDBOX_SIZE":
 			case "SANDBOX_SIZE_NOT_ALLOWED":
-				return `size ${size} is not allowed for your Lizard account${Array.isArray(error.body.allowedSizes) ? ` (allowed: ${error.body.allowedSizes.join(", ")})` : ""}: choose another "size" in the Sandbox profile`;
+				return `${size ? `size ${size}` : "the Sandbox's size"} is not allowed for your Lizard account${Array.isArray(error.body.allowedSizes) ? ` (allowed: ${error.body.allowedSizes.join(", ")})` : ""}: choose another "size" in the Sandbox profile`;
 			case "TRIAL_SANDBOX_REGION":
 				return `the trial runs only in US regions, not ${region}: set "region": "us-east-1" in the "lizard" block of ${join(configDir(), "config.json")}`;
 			case "SNAPSHOT_SCOPE":
@@ -335,10 +338,7 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 		const ids = new Set([...created, ...readEntries().filter((e) => e.adapter === NAME).map((e) => e.sandboxId)]);
 		const sandboxes: { id: string; info: LizardSandboxInfo }[] = [];
 		for (const id of ids) {
-			const info = await client.getSandbox(id).catch((error) => {
-				if (error instanceof LizardApiError && error.status === 404) return undefined;
-				throw error;
-			});
+			const info = await client.getSandbox(id).catch(gone404);
 			// A killed or expired Sandbox is gone: the next use creates a new one.
 			if (!info || info.metadata?.[ADAPTER_LABEL] !== NAME || FAILED_STATES.includes(info.status ?? "")) continue;
 			sandboxes.push({ id, info });
@@ -369,8 +369,8 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 
 			log(`building snapshot ${name} from ${environment.dir}${rebuild ? " (rebuild)" : ""}`);
 			const { sandboxId } = await client
-				.createSandbox({ projectId, region, template: "base", size: SIZE, timeoutMs: LIFETIME_MS, metadata: { [ADAPTER_LABEL]: NAME } })
-				.catch((error) => Promise.reject(explained(error, "build", region)));
+				.createSandbox({ projectId, region, template: "base", size: BUILD_SIZE, timeoutMs: LIFETIME_MS, metadata: { [ADAPTER_LABEL]: NAME } })
+				.catch((error) => Promise.reject(explained(error, "build", region, BUILD_SIZE)));
 			try {
 				await waitFor(client, sandboxId, "running");
 				await client.writeFile(sandboxId, `${BUILD_DIR}/context.tar`, buildContext(environment.dir));
@@ -395,6 +395,7 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 					snapshotId: image,
 					size,
 					timeoutMs: LIFETIME_MS,
+					// No idleTimeoutMs: absent means never idle-paused, and the create API takes no explicit "off" (the SDK sends only a positive one).
 					metadata: { [ADAPTER_LABEL]: NAME, [SNAPSHOT_LABEL]: image },
 				})
 				.catch((error) => Promise.reject(explained(error, "create", region, size)));
@@ -512,10 +513,7 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			const usage = readUsage(id);
 			// A Sandbox this machine did not create has no record.
 			if (!usage) return undefined;
-			const info = await settings().client.getSandbox(id).catch((error) => {
-				if (error instanceof LizardApiError && error.status === 404) return undefined;
-				throw error;
-			});
+			const info = await settings().client.getSandbox(id).catch(gone404);
 			// Usage-billed Sandboxes have no flat price.
 			if (!info || info.pricePerHour == null) return undefined;
 			const runMs = usage.runMs + (usage.runningSince === undefined ? 0 : now() - usage.runningSince);
@@ -538,10 +536,7 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 
 		async deleteImage(ref) {
 			const { client } = settings();
-			const snapshot = await client.getSnapshot(ref).catch((error) => {
-				if (error instanceof LizardApiError && error.status === 404) return undefined;
-				throw error;
-			});
+			const snapshot = await client.getSnapshot(ref).catch(gone404);
 			if (!snapshot) return "gone";
 			// shortcut: a session between its ensureImage and its create uses a snapshot no Sandbox shows yet, so it can
 			// lose it in this window (its create fails until a retry builds it again); add a lock if that happens in practice.

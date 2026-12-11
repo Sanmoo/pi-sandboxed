@@ -1,6 +1,7 @@
 // A thin client of Lizard's Sandboxes API (ADR-0014): only the calls the lizard adapter makes, each one request, with
 // no retries, waits or defaults of its own (the SDK's hide behavior the adapter must control). The adapter waits for
 // states itself, so a test double can answer at once. Runner traffic does not go through it.
+import type { LizardSize } from "../adapter.ts";
 
 /** A refusal by the API, with the HTTP status and Lizard's error code (`TRIAL_SIZE_RUNNING`, ...) when it gives one. */
 export class LizardApiError extends Error {
@@ -18,6 +19,12 @@ export class LizardApiError extends Error {
 /** The code of an error body: `code`, or `error` when that is one (the SDK's handleApiError). */
 const errorCode = (body: Record<string, unknown>) =>
 	typeof body.code === "string" ? body.code : typeof body.error === "string" && /^[A-Z][A-Z0-9_]*$/.test(body.error) ? body.error : undefined;
+
+/** For `.catch`: a 404 (the Sandbox or snapshot is gone) gives undefined, any other error rejects. */
+export function gone404(error: unknown): undefined {
+	if (error instanceof LizardApiError && error.status === 404) return undefined;
+	throw error;
+}
 
 export interface LizardSandboxInfo {
 	sandboxId: string;
@@ -56,7 +63,7 @@ export interface LizardClient {
 		region: string;
 		template: "base";
 		snapshotId?: string;
-		size: string;
+		size: LizardSize;
 		/** Always sent: without it the API sets no expiration (ADR-0014). */
 		timeoutMs: number;
 		metadata?: Record<string, string>;
@@ -90,7 +97,7 @@ export function createLizardClient(apiKey: string, fetch: typeof globalThis.fetc
 		throw new Error(`LIZARD_API_URL must be an https: URL, got ${api.origin}`);
 	}
 	const base = api.href.replace(/\/$/, "");
-	const call = async <T>(method: string, path: string, body?: object, gone404 = false): Promise<T> => {
+	const call = async <T>(method: string, path: string, body?: object): Promise<T> => {
 		const response = await fetch(`${base}${path}`, {
 			method,
 			headers: { "X-API-Key": apiKey, ...(body && { "Content-Type": "application/json" }) },
@@ -99,7 +106,6 @@ export function createLizardClient(apiKey: string, fetch: typeof globalThis.fetc
 			throw new Error(`could not reach ${base}: ${error.cause?.message ?? error.message}`);
 		});
 		const text = await response.text();
-		if (gone404 && response.status === 404) return undefined as T;
 		let parsed: unknown;
 		try {
 			parsed = text ? JSON.parse(text) : undefined;
@@ -122,7 +128,7 @@ export function createLizardClient(apiKey: string, fetch: typeof globalThis.fetc
 		getSandbox: (id) => call("GET", sandbox(id)),
 		pauseSandbox: async (id) => void (await call("POST", `${sandbox(id)}/pause`)),
 		resumeSandbox: async (id) => void (await call("POST", `${sandbox(id)}/resume`)),
-		killSandbox: async (id) => void (await call("DELETE", sandbox(id), undefined, true)),
+		killSandbox: async (id) => void (await call("DELETE", sandbox(id)).catch(gone404)),
 		setTimeout: async (id, timeoutMs) => void (await call("POST", `${sandbox(id)}/timeout`, { timeoutMs })),
 		exposePort: (id, port) => call("POST", `${sandbox(id)}/expose/${port}`),
 		exec: (id, cmd, { workdir, timeoutMs } = {}) => call("POST", `${sandbox(id)}/exec`, { cmd, workdir, timeoutMs }),
@@ -131,6 +137,6 @@ export function createLizardClient(apiKey: string, fetch: typeof globalThis.fetc
 		snapshot: (id, name) => call("POST", `${sandbox(id)}/snapshot`, { name, poolSize: 1 }),
 		getSnapshot: (snapshotId) => call("GET", `/api/sandbox-snapshots/${encodeURIComponent(snapshotId)}`),
 		listSnapshots: (projectId) => call("GET", `/api/projects/${encodeURIComponent(projectId)}/snapshots`),
-		deleteSnapshot: async (snapshotId) => void (await call("DELETE", `/api/sandbox-snapshots/${encodeURIComponent(snapshotId)}`, undefined, true)),
+		deleteSnapshot: async (snapshotId) => void (await call("DELETE", `/api/sandbox-snapshots/${encodeURIComponent(snapshotId)}`).catch(gone404)),
 	};
 }

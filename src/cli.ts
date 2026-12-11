@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { createDaytonaAdapter, daytonaApiKey } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { createLambdaMicrovmAdapter } from "./adapters/lambda-microvm.ts";
-import { createLizardAdapter } from "./adapters/lizard.ts";
+import { createLizardAdapter, hasLizardApiKey } from "./adapters/lizard.ts";
 import { readConfig } from "./config.ts";
 import { githubSetup } from "./github-setup.ts";
 import { lambdaMicrovmSetup } from "./lambda-microvm-setup.ts";
@@ -30,7 +30,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 			"docker-dind": createDockerDindAdapter(),
 			...(daytonaApiKey() && { daytona: createDaytonaAdapter() }),
 			...(readConfig().lambdaMicrovm && { "lambda-microvm": createLambdaMicrovmAdapter() }),
-			...(readConfig().lizard && process.env.LIZARD_API_KEY && { lizard: createLizardAdapter() }),
+			...(readConfig().lizard && hasLizardApiKey() && { lizard: createLizardAdapter() }),
 		};
 		const tty = process.stdin.isTTY && process.stdout.isTTY;
 		return prune(

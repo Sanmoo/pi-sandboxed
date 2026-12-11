@@ -225,7 +225,7 @@ test("without the lizard block or LIZARD_API_KEY nothing is called and the error
 	await assert.rejects(unset.ensureImage(environment(), KEY, () => {}), /lizard adapter is not set up: run pi-sbx lizard-setup/);
 	delete process.env.LIZARD_API_KEY;
 	try {
-		await assert.rejects(adapterOver(double).ensureImage(environment(), KEY, () => {}), /LIZARD_API_KEY/);
+		await assert.rejects(adapterOver(double).ensureImage(environment(), KEY, () => {}), /LIZARD_API_KEY.*run pi-sbx lizard-setup/);
 	} finally {
 		process.env.LIZARD_API_KEY = "liz_test";
 	}
