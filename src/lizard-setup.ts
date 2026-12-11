@@ -1,10 +1,9 @@
 // `pi-sbx lizard-setup`: checks LIZARD_API_KEY, asks the Lizard project and region and saves the `lizard` block (ADR-0014).
-import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createLizardClient, LizardApiError, type LizardProject } from "./adapters/lizard-api.ts";
-import { configDir, type LizardConfig, readConfig } from "./config.ts";
+import { configDir, type LizardConfig, readConfig, writeFileAtomic } from "./config.ts";
 
 /** The trial runs only in US regions (ADR-0014). */
 const DEFAULT_REGION = "us-east-1";
@@ -44,15 +43,7 @@ export async function lizardSetup(): Promise<number> {
 		const lizard: LizardConfig = { projectId: project.id, region };
 		const file = join(configDir(), "config.json");
 		mkdirSync(configDir(), { recursive: true });
-		// Written aside and renamed over the old file, so a failure never leaves it half written.
-		const temp = join(configDir(), `.tmp-${randomUUID()}`);
-		try {
-			writeFileSync(temp, `${JSON.stringify({ ...readConfig(), lizard }, null, 2)}\n`, { flag: "wx" });
-			renameSync(temp, file);
-		} catch (error) {
-			rmSync(temp, { force: true });
-			throw error;
-		}
+		writeFileAtomic(file, `${JSON.stringify({ ...readConfig(), lizard }, null, 2)}\n`);
 		console.log(`Saved lizard (project ${project.name}, region ${region}) in ${file}.`);
 		return 0;
 	} finally {

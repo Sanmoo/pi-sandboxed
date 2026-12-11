@@ -1,7 +1,8 @@
 // The user's pi-sbx configuration directory and its config file.
-import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** `$PI_SBX_CONFIG_DIR`, else `$XDG_CONFIG_HOME/pi-sbx`, else `~/.config/pi-sbx`. */
 export function configDir(): string {
@@ -49,6 +50,21 @@ export function readConfig(): Config {
 		return JSON.parse(readFileSync(file, "utf8"));
 	} catch (error) {
 		throw new Error(`Invalid pi-sbx config ${file}: ${(error as Error).message}`);
+	}
+}
+
+/**
+ * Writes `file` aside, created exclusively ("wx": never through a symlink) with `mode`, then renames it over the old
+ * one, so a failure never leaves it half written.
+ */
+export function writeFileAtomic(file: string, data: string, mode?: number) {
+	const temp = join(dirname(file), `.tmp-${randomUUID()}`);
+	try {
+		writeFileSync(temp, data, { mode, flag: "wx" });
+		renameSync(temp, file);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
 	}
 }
 

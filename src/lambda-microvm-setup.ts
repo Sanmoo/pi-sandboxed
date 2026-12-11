@@ -1,10 +1,9 @@
 // `pi-sbx lambda-microvm-setup`: prepares the AWS account for the lambda-microvm adapter (ADR-0008) and saves its config.
-import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { BucketLocationConstraint } from "@aws-sdk/client-s3";
-import { configDir, type LambdaMicrovmConfig, readConfig } from "./config.ts";
+import { configDir, type LambdaMicrovmConfig, readConfig, writeFileAtomic } from "./config.ts";
 
 const ROLE_NAME = "pi-sbx-microvm-build";
 
@@ -195,15 +194,7 @@ export async function lambdaMicrovmSetup(): Promise<number> {
 		const lambdaMicrovm: LambdaMicrovmConfig = { region, bucket, buildRoleArn: roleArn };
 		const file = join(configDir(), "config.json");
 		mkdirSync(configDir(), { recursive: true });
-		// Written aside and renamed over the old file, so a failure never leaves it half written.
-		const temp = join(configDir(), `.tmp-${randomUUID()}`);
-		try {
-			writeFileSync(temp, `${JSON.stringify({ ...readConfig(), lambdaMicrovm }, null, 2)}\n`, { flag: "wx" });
-			renameSync(temp, file);
-		} catch (error) {
-			rmSync(temp, { force: true });
-			throw error;
-		}
+		writeFileAtomic(file, `${JSON.stringify({ ...readConfig(), lambdaMicrovm }, null, 2)}\n`);
 		console.log(`Saved lambdaMicrovm in ${file}.`);
 		return 0;
 	} finally {

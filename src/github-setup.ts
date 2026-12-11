@@ -1,8 +1,8 @@
 // `pi-sbx github-setup`: creates the repository's fine-grained token with the user, checks it, then saves it.
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { writeFileAtomic } from "./config.ts";
 import { type GithubRepo, githubRepo, githubTokenFile } from "./github.ts";
 
 /**
@@ -139,15 +139,7 @@ export async function githubSetup(): Promise<number> {
 	const file = githubTokenFile(repo);
 	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	chmodSync(dirname(file), 0o700);
-	// Created owner-only and exclusively ("wx": never through a symlink), then renamed over the old file in one step.
-	const temp = join(dirname(file), `.tmp-${randomUUID()}`);
-	try {
-		writeFileSync(temp, `${token}\n`, { mode: 0o600, flag: "wx" });
-		renameSync(temp, file);
-	} catch (error) {
-		rmSync(temp, { force: true });
-		throw error;
-	}
+	writeFileAtomic(file, `${token}\n`, 0o600);
 	console.log(`Token for ${name} saved in ${file}.`);
 	return 0;
 }
