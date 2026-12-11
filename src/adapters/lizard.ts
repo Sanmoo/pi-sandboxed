@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
+import { DEFAULT_LIZARD_SIZE, type SandboxAdapter, type SandboxInfo } from "../adapter.ts";
 import { configDir, type LizardConfig, readConfig } from "../config.ts";
 import { readEntries } from "../registry.ts";
 import { ADAPTER_LABEL } from "./docker.ts";
@@ -38,7 +38,7 @@ const SNAPSHOT_HASH_CHARS = 24;
 export const SNAPSHOT_LABEL = "pi-sandboxed.snapshot";
 /** Every Sandbox's deadline from its creation; Lizard deletes it then unless moved (the trial's maximum). */
 export const LIFETIME_MS = 3_600_000;
-/** The size of every Sandbox, build included: the trial's largest. */
+/** The size of the build Sandbox: the trial's largest. A session's Sandbox takes its profile's size. */
 export const SIZE = "small";
 /** The native exec's own limit for the short calls the adapter makes. */
 const SHORT_CALL_MS = 120_000;
@@ -131,8 +131,8 @@ function buildContext(dir: string): Buffer {
 	}
 }
 
-/** What a Lizard refusal means for the user, by its code; `during` is what was refused. */
-function explained(error: unknown, during: "build" | "create" | "resume", region: string): unknown {
+/** What a Lizard refusal means for the user, by its code; `during` is what was refused, at `size`. */
+function explained(error: unknown, during: "build" | "create" | "resume", region: string, size = SIZE): unknown {
 	if (!(error instanceof LizardApiError)) return error;
 	const what = { build: "the image's build Sandbox", create: "the Sandbox", resume: "resuming the Sandbox" }[during];
 	const why = (() => {
@@ -143,7 +143,7 @@ function explained(error: unknown, during: "build" | "create" | "resume", region
 					: "the trial runs one Small Sandbox at a time and another one is running: stop or close that session, then try again";
 			case "TRIAL_SANDBOX_SIZE":
 			case "SANDBOX_SIZE_NOT_ALLOWED":
-				return `size ${SIZE} is not allowed for your Lizard account`;
+				return `size ${size} is not allowed for your Lizard account${Array.isArray(error.body.allowedSizes) ? ` (allowed: ${error.body.allowedSizes.join(", ")})` : ""}: choose another "size" in the Sandbox profile`;
 			case "TRIAL_SANDBOX_REGION":
 				return `the trial runs only in US regions, not ${region}: set "region": "us-east-1" in the "lizard" block of ${join(configDir(), "config.json")}`;
 			case "SNAPSHOT_SCOPE":
@@ -317,7 +317,7 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			}
 		},
 
-		async create(image) {
+		async create(image, _idleStopMinutes, size = DEFAULT_LIZARD_SIZE) {
 			const { projectId, region, client } = settings();
 			const { sandboxId } = await client
 				.createSandbox({
@@ -325,11 +325,11 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 					region,
 					template: "base",
 					snapshotId: image,
-					size: SIZE,
+					size,
 					timeoutMs: LIFETIME_MS,
 					metadata: { [ADAPTER_LABEL]: NAME, [SNAPSHOT_LABEL]: image },
 				})
-				.catch((error) => Promise.reject(explained(error, "create", region)));
+				.catch((error) => Promise.reject(explained(error, "create", region, size)));
 			created.add(sandboxId);
 			try {
 				await waitFor(client, sandboxId, "running");

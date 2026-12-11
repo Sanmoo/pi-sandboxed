@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import type { SandboxAdapter } from "../../src/adapter.ts";
 import { createLizardAdapter } from "../../src/adapters/lizard.ts";
 import type { LizardConfig } from "../../src/config.ts";
 import { createExtension } from "../../src/index.ts";
@@ -33,11 +34,11 @@ function repository(files: Record<string, string>) {
 function open(
 	double: ReturnType<typeof lizardMemoryDouble>,
 	config: string,
-	options: { env?: Record<string, string | undefined>; cwd?: string; answers?: boolean[] } = {},
+	options: { env?: Record<string, string | undefined>; cwd?: string; answers?: boolean[]; adapters?: Record<string, SandboxAdapter> } = {},
 ) {
 	const adapter = createLizardAdapter({ client: double.client, pollMs: 5 });
 	return startSeam1({
-		extensions: [createExtension({ lizard: adapter })],
+		extensions: [createExtension({ lizard: adapter, ...options.adapters })],
 		env: { PI_SBX: "1", PI_SBX_ADAPTER: "lizard", PI_SBX_PROFILE: undefined, PI_SBX_CONFIG_DIR: config, LIZARD_API_KEY: "liz_test", ...options.env },
 		cwd: options.cwd,
 		answers: options.answers,
@@ -119,4 +120,38 @@ test("a project profile choosing lizard asks for consent once, as a remote bille
 	await second.dispose();
 	assert.equal(errors(second), "");
 	assert.deepEqual(second.ui.prompts, [], "the consent is saved");
+});
+
+test("a lizard profile's size restores its Sandbox at that size, small without one, and changing it neither changes the image nor builds", async () => {
+	const double = lizardMemoryDouble();
+	const config = configDir();
+	const restores = () => [...double.sandboxes.values()].filter((s) => s.input.snapshotId).map((s) => [s.input.size, s.input.snapshotId]);
+	for (const profile of [{ adapter: "lizard" }, { adapter: "lizard", size: "medium" }]) {
+		const cwd = repository({ ".pi-sbx/config.json": JSON.stringify({ profiles: { remote: profile } }) });
+		const h = await open(double, config, { cwd, env: { PI_SBX_ADAPTER: undefined }, answers: [true] });
+		await h.dispose();
+		assert.equal(errors(h), "");
+	}
+	const [[small, image], [medium, same]] = restores();
+	assert.deepEqual([small, medium], ["small", "medium"]);
+	assert.equal(same, image, "the same snapshot");
+	assert.equal(double.snapshots.size, 1, "one build");
+});
+
+test("an invalid size, a size on another adapter's profile, or image settings on a lizard profile keep the session from opening", async () => {
+	for (const [profile, why] of [
+		[{ adapter: "lizard", size: "huge" }, /invalid project config .*profile "p": "size" must be one of nano, mini, small, medium, large, big, got "huge"/],
+		[{ adapter: "docker", size: "medium" }, /invalid project config .*profile "p": "size" is for the lizard adapter only/],
+		[{ adapter: "lizard", architecture: "x86_64" }, /invalid project config .*profile "p": "architecture" is for the lambda-microvm adapter only/],
+		[{ adapter: "lizard", memoryMiB: 4096 }, /invalid project config .*profile "p": "memoryMiB" is for the lambda-microvm adapter only/],
+	] as const) {
+		const double = lizardMemoryDouble();
+		const cwd = repository({ ".pi-sbx/config.json": JSON.stringify({ profiles: { p: profile } }) });
+		// Validation comes first: the docker adapter is never called.
+		const adapters = { docker: {} as SandboxAdapter };
+		const h = await open(double, configDir(), { cwd, env: { PI_SBX_ADAPTER: undefined }, answers: [true], adapters });
+		await h.dispose();
+		assert.match(errors(h), why);
+		assert.deepEqual(double.calls, []);
+	}
 });
