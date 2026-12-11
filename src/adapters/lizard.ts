@@ -104,14 +104,10 @@ export interface LizardAdapterOptions {
 	pollMs?: number;
 }
 
-/** The user config's `lizard` block; without it the adapter cannot run, and the error shows the block it expects. */
+/** The user config's `lizard` block; without it the adapter cannot run, and the error points to `pi-sbx lizard-setup`. */
 export function lizardConfig(): LizardConfig {
 	const config = readConfig().lizard;
-	if (!config) {
-		throw new Error(
-			`the lizard adapter is not set up: add "lizard": {"projectId": "<your Lizard project id>", "region": "us-east-1"} to ${join(configDir(), "config.json")}, and set LIZARD_API_KEY`,
-		);
-	}
+	if (!config) throw new Error("the lizard adapter is not set up: run pi-sbx lizard-setup with LIZARD_API_KEY set");
 	return config;
 }
 

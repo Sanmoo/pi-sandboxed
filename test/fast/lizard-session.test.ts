@@ -85,7 +85,7 @@ test("without the lizard block or LIZARD_API_KEY the session does not open and s
 	const double = lizardMemoryDouble();
 	const unset = await open(double, configDir({}));
 	await unset.dispose();
-	assert.match(errors(unset), /session does not open: .*lizard adapter is not set up: add "lizard": \{"projectId"/);
+	assert.match(errors(unset), /session does not open: .*lizard adapter is not set up: run pi-sbx lizard-setup/);
 	const keyless = await open(double, configDir(), { env: { LIZARD_API_KEY: undefined } });
 	await keyless.dispose();
 	assert.match(errors(keyless), /session does not open: .*LIZARD_API_KEY/);

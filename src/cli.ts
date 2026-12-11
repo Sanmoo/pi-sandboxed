@@ -11,11 +11,12 @@ import { createLizardAdapter } from "./adapters/lizard.ts";
 import { readConfig } from "./config.ts";
 import { githubSetup } from "./github-setup.ts";
 import { lambdaMicrovmSetup } from "./lambda-microvm-setup.ts";
+import { lizardSetup } from "./lizard-setup.ts";
 import { prune } from "./prune.ts";
 
 export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microvm", "lizard"];
 
-/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`, `lambda-microvm-setup`); each resolves to an exit code. */
+/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`, `lambda-microvm-setup`, `lizard-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key,
 	// lambda-microvm without its config, lizard without its config or key.
@@ -40,6 +41,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 	},
 	"github-setup": githubSetup,
 	"lambda-microvm-setup": lambdaMicrovmSetup,
+	"lizard-setup": lizardSetup,
 };
 
 async function confirm(question: string): Promise<boolean> {
