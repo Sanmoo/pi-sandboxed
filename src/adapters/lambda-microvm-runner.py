@@ -5,15 +5,19 @@
 # - the API (PI_SBX_RUNNER_PORT, 8080), reached only through the MicroVM's endpoint, which lets through only requests
 #   carrying a CreateMicrovmAuthToken token (spec #35):
 #   GET /health; POST /exec {command, env, cwd} answering frames (one type byte, a 4-byte big-endian length, the
-#   payload): `o` output, then `x` the exit code as JSON (null when killed by a signal), closing the request kills the
-#   command's process group; POST /send?path=<dir> extracts the tar body there; GET /receive?path=<path> answers a tar
-#   holding the path under its basename; GET /usage answers what the hooks counted, `{seconds, starts, suspends}`.
+#   payload): first `p` {id, pid} as JSON as soon as the command starts (a proxy that holds the headers until the first
+#   body byte, like Lizard's, gets them at once; ADR-0014), then `o` output, then `x` the exit code as JSON (null when
+#   killed by a signal); closing the request kills the command's process group; POST /kill?id=<exec id> kills it too,
+#   for a proxy that does not forward the close (404 when no open exec has that id); POST /send?path=<dir> extracts the
+#   tar body there; GET /receive?path=<path> answers a tar holding the path under its basename; GET /usage answers what
+#   the hooks counted, `{seconds, starts, suspends}`.
 # - the MicroVM lifecycle hooks (PI_SBX_RUNNER_HOOKS_PORT, 9000): the run, suspend and resume hooks count the seconds
 #   the MicroVM runs (the Cost estimate; no AWS API gives it), its starts and its suspends. The image build's ready hook,
 #   which the service requires with them, gets 200 as soon as the hooks port listens and counts nothing: it comes before
 #   the snapshot every MicroVM resumes from.
 import json
 import os
+import secrets
 import select
 import signal
 import socket
@@ -32,6 +36,8 @@ HOOKS = "/aws/lambda-microvms/runtime/v1/"
 # Commands get the image's environment plus their own env, never the runner's settings above.
 BASE_ENV = dict(os.environ)
 CHUNK = 65536
+# Open execs by id: what POST /kill can kill.
+EXECS = {}
 
 
 class Usage:
@@ -113,17 +119,21 @@ class Api(Handler):
         if not handler:
             self.close_connection = True
             return self.reply(404, f"no route {url.path}\n")
-        handler(parse_qs(url.query).get("path", [""])[0])
+        handler({key: values[0] for key, values in parse_qs(url.query).items()})
 
     def do_GET(self):
         self.route({
             "/health": lambda _: self.reply(200, "ok\n"),
-            "/receive": self.receive,
+            "/receive": lambda query: self.receive(query.get("path", "")),
             "/usage": lambda _: self.reply(200, json.dumps(USAGE.report())),
         })
 
     def do_POST(self):
-        self.route({"/exec": lambda _: self.exec(), "/send": self.send})
+        self.route({
+            "/exec": lambda _: self.exec(),
+            "/kill": lambda query: self.kill(query.get("id")),
+            "/send": lambda query: self.send(query.get("path", "")),
+        })
 
     def frame(self, kind, payload):
         self.chunk(kind + struct.pack(">I", len(payload)) + payload)
@@ -145,7 +155,10 @@ class Api(Handler):
         out = proc.stdout.fileno()
         watched = [out, self.connection]
         self.start_stream("application/octet-stream")
+        exec_id = secrets.token_hex(16)
+        EXECS[exec_id] = proc
         try:
+            self.frame(b"p", json.dumps({"id": exec_id, "pid": proc.pid}).encode())
             while True:
                 readable, _, _ = select.select(watched, [], [], 0.5)
                 if self.connection in readable:
@@ -170,7 +183,20 @@ class Api(Handler):
                 pass
             proc.wait()
         finally:
+            del EXECS[exec_id]
             proc.stdout.close()
+
+    def kill(self, exec_id):
+        for _ in self.body():
+            pass
+        proc = EXECS.get(exec_id)
+        if not proc:
+            return self.reply(404, f"no open exec {exec_id}\n")
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.reply(204)
 
     def send(self, destination):
         try:
