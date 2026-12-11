@@ -14,7 +14,7 @@ _Avoid_: backend, provider, driver
 
 **Sandbox environment**:
 A directory holding a Dockerfile, the whole build context of a Sandbox image: one of a repository's `.pi-sbx/<name>/` directories, the user's default environment, or a built-in one.
-_Avoid_: devcontainer, image definition
+_Avoid_: devcontainer, image definition, template; and Lizard's "environment" (a set of variables) is a different thing
 
 **Sandbox profile**:
 A named choice of Sandbox adapter and Sandbox environment, of what a new Sandbox receives besides the checkout, and of its image settings, declared by a repository, one of which is its default.
@@ -38,7 +38,7 @@ _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contra
 
 **Idle stop**:
 The Sandbox of a root session on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); Pi stays open and the next prompt, `!` command or Sandbox operation resumes it; a run that reaches no Sandbox (such as a tool-free turn started by another extension) does not.
-_Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state)
+_Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state; Lizard's pause is how one of its Sandboxes stops)
 
 **Unused image**:
 An image built for a Sandbox environment that no Sandbox, running or stopped, was created from; `pi-sbx prune` deletes it, and a session that needs it again builds it again, even one open on another machine. For `lambda-microvm`, also a version of an image other than its latest successful build (an older one, or a failed build) that no such Sandbox came from. An image or version still building is never one.
