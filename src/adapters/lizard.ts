@@ -5,7 +5,7 @@
 // publishes, which lets through only requests carrying the Sandbox's access token: the runner trusts what it lets
 // through. The native exec serves only short calls: it kills a command at 600 s.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -106,6 +106,41 @@ export interface LizardAdapterOptions {
 	pollMs?: number;
 	/** keepAlive's interval; tests shorten it. */
 	keepAliveMs?: number;
+	/** The clock of the Cost estimate's usage record; tests fake it. */
+	now?: () => number;
+}
+
+/**
+ * What the adapter saw of a Sandbox, for its Cost estimate: Lizard tells no running time nor disk use (ADR-0014).
+ * Times are ms; `runningSince` is set while it runs, `pausedSince` and the disk it used at the pause while paused.
+ */
+interface Usage {
+	runMs: number;
+	runningSince?: number;
+	diskByteMs: number;
+	pausedSince?: number;
+	diskBytes?: number;
+}
+
+/** Prints the KiB the Sandbox's disk uses: Lizard bills a paused Sandbox's used disk, measured at the pause. */
+export const DISK_USAGE = "df -Pk / | awk 'NR == 2 { print $3 }'";
+/** $0.14 per GB-month (of 30 days) of used disk, while paused (ADR-0014). */
+const DISK_USD_PER_GB_MS = 0.14 / (30 * 24 * 3_600_000);
+
+/** One file per Sandbox, read by any process that estimates its cost (a session, `pi-sbx prune`). */
+const usageFile = (id: string) => join(configDir(), "lizard-usage", `${encodeURIComponent(id)}.json`);
+function readUsage(id: string): Usage | undefined {
+	try {
+		return JSON.parse(readFileSync(usageFile(id), "utf8"));
+	} catch {
+		return undefined;
+	}
+}
+function writeUsage(id: string, usage: Usage) {
+	const target = usageFile(id);
+	mkdirSync(join(target, ".."), { recursive: true });
+	writeFileSync(`${target}.${process.pid}.tmp`, `${JSON.stringify(usage)}\n`);
+	renameSync(`${target}.${process.pid}.tmp`, target);
 }
 
 /** The user config's `lizard` block; without it the adapter cannot run, and the error points to `pi-sbx lizard-setup`. */
@@ -166,7 +201,7 @@ function explained(error: unknown, during: "build" | "create" | "resume", region
 	return why ? new Error(`Lizard refused ${what} (${error.code ?? `HTTP ${error.status}`}): ${why}`, { cause: error }) : error;
 }
 
-export function createLizardAdapter({ config = lizardConfig, client: injected, snapshotPrefix = SNAPSHOT_PREFIX, pollMs = 1000, keepAliveMs = KEEP_ALIVE_MS }: LizardAdapterOptions = {}): SandboxAdapter {
+export function createLizardAdapter({ config = lizardConfig, client: injected, snapshotPrefix = SNAPSHOT_PREFIX, pollMs = 1000, keepAliveMs = KEEP_ALIVE_MS, now = Date.now }: LizardAdapterOptions = {}): SandboxAdapter {
 	/** The config block and the client, checked on each use: both may be missing when the adapter is registered. */
 	const settings = () => {
 		const { projectId, region } = config();
@@ -366,6 +401,7 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			created.add(sandboxId);
 			try {
 				await waitFor(client, sandboxId, "running");
+				writeUsage(sandboxId, { runMs: 0, runningSince: now(), diskByteMs: 0 });
 				await startRunner(client, sandboxId);
 			} catch (error) {
 				await this.destroy(sandboxId).catch(() => {});
@@ -376,14 +412,23 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 
 		async stop(id) {
 			const { client } = settings();
+			// shortcut: a failed measure counts the pause's disk as free; the estimate is low then.
+			const kib = Number(await shortCall(client, id, DISK_USAGE).catch(() => ""));
 			await client.pauseSandbox(id);
 			await waitFor(client, id, "paused");
+			const usage = readUsage(id);
+			if (usage?.runningSince === undefined) return;
+			writeUsage(id, { runMs: usage.runMs + now() - usage.runningSince, diskByteMs: usage.diskByteMs, pausedSince: now(), diskBytes: Number.isFinite(kib) ? kib * 1024 : 0 });
 		},
 
 		async resume(id) {
 			const { region, client } = settings();
 			await client.resumeSandbox(id).catch((error) => Promise.reject(explained(error, "resume", region)));
 			await waitFor(client, id, "running");
+			const usage = readUsage(id);
+			if (usage?.pausedSince !== undefined) {
+				writeUsage(id, { runMs: usage.runMs, runningSince: now(), diskByteMs: usage.diskByteMs + (usage.diskBytes ?? 0) * (now() - usage.pausedSince) });
+			}
 			await startRunner(client, id);
 		},
 
@@ -417,6 +462,7 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			connections.delete(id);
 			created.delete(id);
 			await client.killSandbox(id);
+			rmSync(usageFile(id), { force: true });
 		},
 
 		async exec(id, command, { cwd, env = {}, signal, onData }) {
@@ -460,6 +506,21 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 
 		async receive(id, source) {
 			return runner(id, "GET", `/receive?path=${encodeURIComponent(source)}`);
+		},
+
+		async costEstimate(id) {
+			const usage = readUsage(id);
+			// A Sandbox this machine did not create has no record.
+			if (!usage) return undefined;
+			const info = await settings().client.getSandbox(id).catch((error) => {
+				if (error instanceof LizardApiError && error.status === 404) return undefined;
+				throw error;
+			});
+			// Usage-billed Sandboxes have no flat price.
+			if (!info || info.pricePerHour == null) return undefined;
+			const runMs = usage.runMs + (usage.runningSince === undefined ? 0 : now() - usage.runningSince);
+			const diskByteMs = usage.diskByteMs + (usage.pausedSince === undefined ? 0 : (usage.diskBytes ?? 0) * (now() - usage.pausedSince));
+			return (runMs / 3_600_000) * info.pricePerHour + (diskByteMs / 1e9) * DISK_USD_PER_GB_MS;
 		},
 
 		async list(): Promise<SandboxInfo[]> {

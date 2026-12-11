@@ -14,7 +14,7 @@ import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { after } from "node:test";
 import { RUNNER_SOURCE } from "../../src/adapters/lambda-microvm.ts";
-import { BUILD_EXIT, BUILD_LOG, START_RUNNER } from "../../src/adapters/lizard.ts";
+import { BUILD_EXIT, BUILD_LOG, DISK_USAGE, START_RUNNER } from "../../src/adapters/lizard.ts";
 import { type LizardClient, LizardApiError, type LizardSnapshot } from "../../src/adapters/lizard-api.ts";
 import { tempDir } from "./temp.ts";
 
@@ -52,6 +52,8 @@ export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2
 	const calls: [method: string, input: unknown][] = [];
 	/** Tests set it to make the next calls of `method` fail with `error`. */
 	const refusals = new Map<string, LizardApiError>();
+	/** What Lizard reports, set by tests: the price of a running Sandbox, and the disk its root uses, in KiB. */
+	const reported: { pricePerHour: number | null; diskKiB: number } = { pricePerHour: 0.0162, diskKiB: 0 };
 	let next = 0;
 
 	const sandbox = (id: string) => {
@@ -127,7 +129,7 @@ export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2
 		},
 		async getSandbox(id) {
 			const { status, input } = sandbox(id);
-			return { sandboxId: id, status, region: input.region, size: input.size, metadata: input.metadata };
+			return { sandboxId: id, status, region: input.region, size: input.size, pricePerHour: reported.pricePerHour, metadata: input.metadata };
 		},
 		async pauseSandbox(id) {
 			const found = sandbox(id);
@@ -155,6 +157,7 @@ export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2
 		async exec(id, cmd) {
 			const found = running(id);
 			found.execs.push(cmd);
+			if (cmd === DISK_USAGE) return { stdout: `${reported.diskKiB}\n`, stderr: "", exitCode: 0 };
 			if (cmd === START_RUNNER) {
 				if (!found.runner) await startRunner(found);
 			} else if (Array.isArray(cmd) && cmd[0] === "cat" && cmd[1] === BUILD_EXIT) {
@@ -203,6 +206,7 @@ export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2
 		snapshots,
 		calls,
 		refusals,
+		reported,
 		hostPath: (id: string, path: string) => join(sandbox(id).root, path),
 		/** Kills every runner and proxy left. */
 		shutdown() {

@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createLizardAdapter, LIFETIME_MS, START_RUNNER } from "../../src/adapters/lizard.ts";
+import { createLizardAdapter, DISK_USAGE, LIFETIME_MS, START_RUNNER } from "../../src/adapters/lizard.ts";
 import { LizardApiError } from "../../src/adapters/lizard-api.ts";
 import type { LizardConfig } from "../../src/config.ts";
 import { updateEntry } from "../../src/registry.ts";
@@ -163,7 +163,7 @@ test("stop pauses, resume starts the runner again, destroy kills; list confirms 
 	await assert.rejects(run("true"));
 
 	await adapter.resume(id);
-	assert.deepEqual(double.sandboxes.get(id)!.execs, [START_RUNNER, START_RUNNER], "a resume boots fresh: mounts and runner again");
+	assert.deepEqual(double.sandboxes.get(id)!.execs, [START_RUNNER, DISK_USAGE, START_RUNNER], "a resume boots fresh: mounts and runner again");
 	assert.deepEqual(await adapter.list(), [{ id, state: "running" }]);
 	assert.deepEqual(await run("cat kept"), { exitCode: 0, out: "kept\n" });
 

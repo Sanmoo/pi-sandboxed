@@ -76,7 +76,7 @@ test("a lizard session opens a Sandbox from the environment's snapshot, runs bas
 		assert.equal(aborted.isError, true, aborted.text);
 		await new Promise((resolve) => setTimeout(resolve, 1500));
 		assert.equal(existsSync(double.hostPath(id, "/workspace/finished")), false, "the aborted command was killed");
-		assert.match(h.ui.statuses.get("pi-sbx") ?? "", /^sbx · lizard · running$/);
+		assert.match(h.ui.statuses.get("pi-sbx") ?? "", /^sbx · lizard · running · <\$0\.01$/);
 		assert.deepEqual(h.networkAttempts, []);
 	} finally {
 		await h.dispose();
@@ -153,7 +153,7 @@ test("keepAlive pushes the deadline through a silent exec; idle stop pauses the 
 		assert.ok(deadlinePushes(double) >= before + 3, "the deadline is pushed during the exec");
 		assert.equal(sandbox.status, "running", "not paused during the exec");
 
-		await until("the idle stop", () => sandbox.status === "paused" && /^sbx · lizard · stopped \(idle\)$/.test(h.ui.statuses.get("pi-sbx") ?? ""));
+		await until("the idle stop", () => sandbox.status === "paused" && /^sbx · lizard · stopped \(idle\) · <\$0\.01$/.test(h.ui.statuses.get("pi-sbx") ?? ""));
 		const count = deadlinePushes(double);
 		await sleep(INTERVAL_MS);
 		assert.equal(deadlinePushes(double), count, "no keepAlive once paused");
