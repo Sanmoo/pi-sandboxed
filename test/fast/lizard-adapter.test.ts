@@ -178,7 +178,7 @@ test("without the lizard block or LIZARD_API_KEY nothing is called and the error
 	const double = lizardMemoryDouble();
 	process.env.PI_SBX_CONFIG_DIR = tempDir("config");
 	const unset = createLizardAdapter({ client: double.client });
-	await assert.rejects(unset.ensureImage(environment(), KEY, () => {}), /lizard adapter is not set up: add "lizard": \{"projectId".*"region": "us-east-1"\} to .*config\.json.*LIZARD_API_KEY/);
+	await assert.rejects(unset.ensureImage(environment(), KEY, () => {}), /lizard adapter is not set up: run pi-sbx lizard-setup/);
 	delete process.env.LIZARD_API_KEY;
 	try {
 		await assert.rejects(adapterOver(double).ensureImage(environment(), KEY, () => {}), /LIZARD_API_KEY/);

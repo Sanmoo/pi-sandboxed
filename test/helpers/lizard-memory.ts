@@ -111,6 +111,9 @@ export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2
 	};
 
 	const methods: LizardClient = {
+		async listProjects() {
+			return [{ id: "proj-1", name: "Project 1" }];
+		},
 		async createSandbox(input) {
 			const id = `sbx-${++next}`;
 			if (input.snapshotId && snapshots.get(input.snapshotId)?.status !== "ready") {
