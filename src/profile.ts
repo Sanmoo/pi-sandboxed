@@ -2,13 +2,15 @@
 // project's `.pi-sbx/config.json` and the user config (ADR-0006).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ARCHITECTURES, DEFAULT_IMAGE, type ImageSettings, MEMORY_SIZES, type SandboxAdapter, type SandboxEnvironment } from "./adapter.ts";
+import { ARCHITECTURES, DEFAULT_IMAGE, DEFAULT_LIZARD_SIZE, type ImageSettings, LIZARD_SIZES, type LizardSize, MEMORY_SIZES, type SandboxAdapter, type SandboxEnvironment } from "./adapter.ts";
 import { carryPostCopyError, readConfig } from "./config.ts";
 import { type EnvironmentSource, fallbackEnvironment, repositoryRoot } from "./environment.ts";
 
 export const DEFAULT_ADAPTER = "docker";
 /** The only adapter whose profiles have image settings (`architecture`, `memoryMiB`). */
 const IMAGE_SETTINGS_ADAPTER = "lambda-microvm";
+/** The only adapter whose profiles have a `size`. */
+const SIZE_ADAPTER = "lizard";
 
 /** What the user typed on `pi-sbx`: `-P`/`--profile` and `--adapter` (never both), and `--recreate`. */
 export interface ProfileRequest {
@@ -32,6 +34,8 @@ export interface ProjectProfile {
 	architecture?: ImageSettings["architecture"];
 	/** The MicroVM's baseline memory (default 2048); lambda-microvm profiles only. */
 	memoryMiB?: ImageSettings["memoryMiB"];
+	/** The Sandbox's size (default small), set at restore and not part of the Environment key; lizard profiles only. */
+	size?: LizardSize;
 }
 
 /** The project's `.pi-sbx/config.json`. */
@@ -59,6 +63,8 @@ export interface ResolvedProfile {
 	postCopy?: string;
 	/** The image settings, for the adapter that has them (lambda-microvm); the defaults unless the profile sets them. */
 	image?: ImageSettings;
+	/** The Sandbox's size, for the adapter that has one (lizard); the default unless the profile sets it. */
+	size?: LizardSize;
 	/** What the project config sets that is ignored, to show the user. */
 	warnings?: string[];
 }
@@ -108,6 +114,7 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 					postCopy: profile.postCopy ?? project.postCopy,
 					architecture: profile.architecture,
 					memoryMiB: profile.memoryMiB,
+					size: profile.size,
 				};
 	const resolved = completeProfile({ ...choice, environment, adapters, dir });
 	const warnings = [...ignored, ...(resolved.warnings ?? [])];
@@ -126,13 +133,14 @@ interface ProfileChoice {
 	/** The profile's own; without them, the defaults. */
 	architecture?: ImageSettings["architecture"];
 	memoryMiB?: ImageSettings["memoryMiB"];
+	size?: LizardSize;
 	adapters: Record<string, SandboxAdapter>;
 	/** The repository's `.pi-sbx/`. */
 	dir: string;
 }
 
 /** Turns the chosen adapter, environment and settings into a ResolvedProfile: looks up the adapter, its idleStopMinutes and the environment's Dockerfile. */
-function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, architecture = DEFAULT_IMAGE.architecture, memoryMiB = DEFAULT_IMAGE.memoryMiB, adapters, dir }: ProfileChoice): ResolvedProfile {
+function completeProfile({ name, adapterName, environment, idleStopMinutes: profileIdleStopMinutes, carry, postCopy, architecture = DEFAULT_IMAGE.architecture, memoryMiB = DEFAULT_IMAGE.memoryMiB, size = DEFAULT_LIZARD_SIZE, adapters, dir }: ProfileChoice): ResolvedProfile {
 	const adapter = adapters[adapterName];
 	if (!adapter) throw new Error(`unknown Sandbox adapter "${adapterName}"; expected one of: ${Object.keys(adapters).join(", ")}`);
 	const idleStopMinutes = adapter.keepAlive ? (profileIdleStopMinutes ?? globalIdleStopMinutes()) : undefined;
@@ -143,7 +151,7 @@ function completeProfile({ name, adapterName, environment, idleStopMinutes: prof
 		userBlock && "architecture" in userBlock
 			? [`your pi-sbx config sets "lambdaMicrovm.architecture", which is ignored: the architecture belongs to the Sandbox profile ("architecture" in .pi-sbx/config.json); run pi-sbx lambda-microvm-setup to drop it`]
 			: undefined;
-	const resolved = { name, adapterName, adapter, idleStopMinutes, carry, postCopy, image, warnings };
+	const resolved = { name, adapterName, adapter, idleStopMinutes, carry, postCopy, image, size: adapterName === SIZE_ADAPTER ? size : undefined, warnings };
 	if (environment === undefined) return { ...resolved, ...fallbackEnvironment(adapter.contract) };
 	const environmentDir = join(dir, environment);
 	if (!existsSync(join(environmentDir, "Dockerfile"))) {
@@ -198,6 +206,12 @@ function readProjectConfig(file: string, adapterNames: string[]): ProjectConfig 
 			if (profile.adapter !== IMAGE_SETTINGS_ADAPTER) throw invalid(`profile "${name}": "memoryMiB" is for the ${IMAGE_SETTINGS_ADAPTER} adapter only`);
 			if (!MEMORY_SIZES.some((size) => size === profile.memoryMiB)) {
 				throw invalid(`profile "${name}": "memoryMiB" must be one of ${MEMORY_SIZES.join(", ")}, got ${JSON.stringify(profile.memoryMiB)}`);
+			}
+		}
+		if (profile.size !== undefined) {
+			if (profile.adapter !== SIZE_ADAPTER) throw invalid(`profile "${name}": "size" is for the ${SIZE_ADAPTER} adapter only`);
+			if (!LIZARD_SIZES.some((size) => size === profile.size)) {
+				throw invalid(`profile "${name}": "size" must be one of ${LIZARD_SIZES.join(", ")}, got ${JSON.stringify(profile.size)}`);
 			}
 		}
 		const profileCarryPostCopy = carryPostCopyError(profile);
