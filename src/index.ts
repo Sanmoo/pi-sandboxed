@@ -4,6 +4,7 @@ import type { SandboxAdapter } from "./adapter.ts";
 import { createDaytonaAdapter } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { createLambdaMicrovmAdapter } from "./adapters/lambda-microvm.ts";
+import { createLizardAdapter } from "./adapters/lizard.ts";
 import { applyActiveTools } from "./active-tools.ts";
 import { refuseOutsideSandboxMode } from "./refuse.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
@@ -90,4 +91,5 @@ export default createExtension({
 	"docker-dind": createDockerDindAdapter(),
 	daytona: createDaytonaAdapter(),
 	"lambda-microvm": createLambdaMicrovmAdapter(),
+	lizard: createLizardAdapter(),
 });

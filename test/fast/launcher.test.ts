@@ -71,8 +71,8 @@ test("arguments other than pi-sbx's own reach pi unchanged", () => {
 	assert.equal(r.pi?.env.PI_SBX_ADAPTER, "docker-dind", "the last --adapter wins");
 });
 
-test("--adapter accepts docker, docker-dind, daytona and lambda-microvm", () => {
-	for (const adapter of ["docker", "docker-dind", "daytona", "lambda-microvm"]) {
+test("--adapter accepts docker, docker-dind, daytona, lambda-microvm and lizard", () => {
+	for (const adapter of ["docker", "docker-dind", "daytona", "lambda-microvm", "lizard"]) {
 		const r = runPiSbx(["--adapter", adapter]);
 		assert.equal(r.status, 0, r.stderr);
 		assert.equal(r.pi?.env.PI_SBX_ADAPTER, adapter);
@@ -193,6 +193,7 @@ test("pi-sbx prune skips an adapter that is not available", () => {
 	assert.match(r.stdout, /docker: skipped \(.*Cannot connect to the Docker daemon/);
 	assert.doesNotMatch(r.stdout, /daytona/, "without a key daytona is left out silently");
 	assert.doesNotMatch(r.stdout, /lambda-microvm/, "without its config lambda-microvm is left out silently");
+	assert.doesNotMatch(r.stdout, /lizard/, "without its config and key lizard is left out silently");
 });
 
 test("pi-sbx prune reports daytona's error when a key is set", () => {

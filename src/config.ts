@@ -22,6 +22,14 @@ export interface Config {
 	idleStopMinutes?: number;
 	/** The AWS resources of the lambda-microvm adapter, saved by `pi-sbx lambda-microvm-setup`; user config only. */
 	lambdaMicrovm?: LambdaMicrovmConfig;
+	/** Where the lizard adapter creates its Sandboxes and snapshots; user config only. The API key comes from `LIZARD_API_KEY`. */
+	lizard?: LizardConfig;
+}
+
+export interface LizardConfig {
+	projectId: string;
+	/** A snapshot restores only in its own region, so it is part of the snapshot's name (ADR-0014). */
+	region: string;
 }
 
 /** Credentials are never part of it: they come from the AWS SDK's default chain on the host. */

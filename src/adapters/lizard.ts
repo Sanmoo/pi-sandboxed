@@ -1,0 +1,428 @@
+// The `lizard` Sandbox adapter (ADR-0014): Lizard takes no custom image, so the image is a snapshot of a `base` build
+// Sandbox that ran `docker build` and `docker export` of the Sandbox environment into ROOTFS. A Sandbox restores that
+// snapshot, mounts /proc, /sys and /dev into ROOTFS and starts the lambda-microvm Python runner (ADR-0009) chrooted
+// there, through the native exec. Every exec, send and receive then goes to that runner through the port Lizard
+// publishes, which lets through only requests carrying the Sandbox's access token: the runner trusts what it lets
+// through. The native exec serves only short calls: it kills a command at 600 s.
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http, { type IncomingMessage } from "node:http";
+import https from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { SandboxAdapter, SandboxInfo } from "../adapter.ts";
+import { configDir, type LizardConfig, readConfig } from "../config.ts";
+import { readEntries } from "../registry.ts";
+import { ADAPTER_LABEL } from "./docker.ts";
+import { frames, RUNNER_PORT, RUNNER_SOURCE } from "./lambda-microvm.ts";
+import { createLizardClient, type LizardClient, LizardApiError } from "./lizard-api.ts";
+
+const NAME = "lizard";
+/** Where a snapshot holds the Sandbox environment's root filesystem, and where the runner is chrooted. */
+export const ROOTFS = "/img/rootfs";
+/** The adapter's files in ROOTFS. */
+const RUNNER_DIR = "/.pi-sbx-runner";
+export const RUNNER_PATH = `${RUNNER_DIR}/runner.py`;
+/** The image's ENV, which `docker export` drops (ADR-0014), as `docker inspect` gives it: a JSON list of `NAME=value`. */
+const ENV_PATH = `${RUNNER_DIR}/env.json`;
+/** The build's working directory in the build Sandbox, its output, and its exit code once it ends. */
+const BUILD_DIR = "/tmp/pi-sbx-build";
+export const BUILD_LOG = `${BUILD_DIR}/build.log`;
+export const BUILD_EXIT = `${BUILD_DIR}/exit`;
+/** Snapshots are named `pi-sbx-<Environment key>-<region>`, the hash shortened; the prefix marks the adapter's own. */
+export const SNAPSHOT_PREFIX = "pi-sbx-";
+const SNAPSHOT_HASH_CHARS = 24;
+/** Metadata naming the snapshot a Sandbox was restored from (no API tells it; for prune's Unused images). */
+export const SNAPSHOT_LABEL = "pi-sandboxed.snapshot";
+/** Every Sandbox's deadline from its creation; Lizard deletes it then unless moved (the trial's maximum). */
+export const LIFETIME_MS = 3_600_000;
+/** The size of every Sandbox, build included: the trial's largest. */
+export const SIZE = "small";
+/** The native exec's own limit for the short calls the adapter makes. */
+const SHORT_CALL_MS = 120_000;
+/** A Sandbox reaches its state in about 2 s, a snapshot in 26 to 81 s (spike #105); these bound a stuck one. */
+const STATE_TIMEOUT_MS = 3 * 60_000;
+const SNAPSHOT_TIMEOUT_MS = 15 * 60_000;
+/** The build runs detached and is polled, so the native exec's 600 s ceiling does not bound it. */
+const BUILD_TIMEOUT_MS = 60 * 60_000;
+const RUNNER_TIMEOUT_MS = 30_000;
+const FAILED_STATES = ["failed", "stopped", "deleted", "killed"];
+const FAILED_SNAPSHOT_STATES = ["failed", "paused", "suspended"];
+
+/** Runs the image's build; logged to BUILD_LOG by the command that starts it, which writes BUILD_EXIT at the end. */
+const BUILD_SCRIPT = `set -eu
+set -o pipefail
+docker build -t pi-sbx-build context
+rm -rf ${ROOTFS}
+mkdir -p ${ROOTFS}
+cid=$(docker create pi-sbx-build)
+docker export "$cid" | tar -x -C ${ROOTFS}
+mkdir -p ${ROOTFS}${RUNNER_DIR} ${ROOTFS}/workspace ${ROOTFS}/proc ${ROOTFS}/sys ${ROOTFS}/dev ${ROOTFS}/etc
+docker inspect -f '{{json .Config.Env}}' pi-sbx-build > ${ROOTFS}${ENV_PATH}
+cp runner.py ${ROOTFS}${RUNNER_PATH}
+# Only the root filesystem goes into the snapshot.
+docker rm "$cid" >/dev/null
+docker rmi pi-sbx-build >/dev/null
+docker builder prune -af >/dev/null
+chroot ${ROOTFS} sh -c 'command -v python3' >/dev/null 2>&1 || { echo "the Sandbox environment does not meet the lizard Contract; missing: python3" >&2; exit 1; }
+`;
+
+/**
+ * Started by python3 on the base template: chroots into ROOTFS and runs the runner with the image's ENV, read from its
+ * JSON so any value survives.
+ */
+const LAUNCHER = `import json, os, sys
+root = sys.argv[1]
+env = dict(entry.split("=", 1) for entry in json.load(open(root + "${ENV_PATH}")) or [])
+os.chroot(root)
+os.chdir("/")
+os.execvpe("python3", ["python3", "${RUNNER_PATH}"], env)`;
+
+/**
+ * Each create and each resume (a resume boots fresh: no mounts, no processes): mounts, DNS, and the runner, every file
+ * descriptor redirected so the native exec does not wait for it.
+ */
+export const START_RUNNER = `R=${ROOTFS}
+mountpoint -q $R/proc || mount -t proc proc $R/proc
+mountpoint -q $R/sys || mount --rbind /sys $R/sys
+mountpoint -q $R/dev || mount --rbind /dev $R/dev
+rm -f $R/etc/resolv.conf && cp /etc/resolv.conf $R/etc/resolv.conf
+setsid nohup python3 -c '${LAUNCHER}' $R >/var/log/pi-sbx-runner.log 2>&1 </dev/null &`;
+
+export interface LizardAdapterOptions {
+	/** The user's config block, read on each use (it may not exist when the adapter is registered); defaults to the user config's. */
+	config?: () => LizardConfig;
+	/** Defaults to the API client authenticated by `LIZARD_API_KEY`. */
+	client?: LizardClient;
+	/** Prefix of snapshot names; tests give each run its own. */
+	snapshotPrefix?: string;
+	/** Interval of the waits for a state, the build and the runner; tests shorten it. */
+	pollMs?: number;
+}
+
+/** The user config's `lizard` block; without it the adapter cannot run, and the error shows the block it expects. */
+export function lizardConfig(): LizardConfig {
+	const config = readConfig().lizard;
+	if (!config) {
+		throw new Error(
+			`the lizard adapter is not set up: add "lizard": {"projectId": "<your Lizard project id>", "region": "us-east-1"} to ${join(configDir(), "config.json")}, and set LIZARD_API_KEY`,
+		);
+	}
+	return config;
+}
+
+/** `LIZARD_API_KEY`; without it the adapter cannot run. */
+export function lizardApiKey(): string {
+	const key = process.env.LIZARD_API_KEY;
+	if (!key) throw new Error("the lizard adapter needs your Lizard API key in LIZARD_API_KEY");
+	return key;
+}
+
+/** The build's context: the environment directory as `context/`, plus the runner and the build script. */
+function buildContext(dir: string): Buffer {
+	const staging = mkdtempSync(join(tmpdir(), "pi-sbx-lizard-"));
+	try {
+		cpSync(dir, join(staging, "context"), { recursive: true });
+		writeFileSync(join(staging, "runner.py"), readFileSync(RUNNER_SOURCE));
+		writeFileSync(join(staging, "build.sh"), BUILD_SCRIPT);
+		// shortcut: the context goes as one base64 JSON write, which failed at 128 MB (ADR-0014); send it through a runner
+		// on the build Sandbox if environments that large show up.
+		return execFileSync("tar", ["-c", "-C", staging, "-f", "-", "."], { maxBuffer: 1 << 30 });
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+	}
+}
+
+/** What a Lizard refusal means for the user, by its code; `during` is what was refused. */
+function explained(error: unknown, during: "build" | "create" | "resume", region: string): unknown {
+	if (!(error instanceof LizardApiError)) return error;
+	const what = { build: "the image's build Sandbox", create: "the Sandbox", resume: "resuming the Sandbox" }[during];
+	const why = (() => {
+		switch (error.code) {
+			case "TRIAL_SIZE_RUNNING":
+				return during === "build"
+					? "the trial runs one Small Sandbox at a time, and the build Sandbox needs that slot: stop or close the session using the other Small Sandbox, then try again"
+					: "the trial runs one Small Sandbox at a time and another one is running: stop or close that session, then try again";
+			case "TRIAL_SANDBOX_SIZE":
+			case "SANDBOX_SIZE_NOT_ALLOWED":
+				return `size ${SIZE} is not allowed for your Lizard account`;
+			case "TRIAL_SANDBOX_REGION":
+				return `the trial runs only in US regions, not ${region}: set "region": "us-east-1" in the "lizard" block of ${join(configDir(), "config.json")}`;
+			case "SNAPSHOT_SCOPE":
+				return "the image's snapshot belongs to another project or region: rebuild it with pi-sbx --rebuild";
+			case "SANDBOX_LIMIT_REACHED":
+				return "your account's limit of running Sandboxes is reached: stop or close another session";
+			case "SANDBOX_RATE_LIMITED":
+				return "too many Sandboxes started recently (the trial allows 6 a minute): wait a minute and try again";
+		}
+		if (error.status === 402) return "your Lizard account has no trial or plan started: start one (lizard billing start)";
+		if (error.status === 401) return "LIZARD_API_KEY was refused: check the key";
+		return undefined;
+	})();
+	return why ? new Error(`Lizard refused ${what} (${error.code ?? `HTTP ${error.status}`}): ${why}`, { cause: error }) : error;
+}
+
+export function createLizardAdapter({ config = lizardConfig, client: injected, snapshotPrefix = SNAPSHOT_PREFIX, pollMs = 1000 }: LizardAdapterOptions = {}): SandboxAdapter {
+	/** The config block and the client, checked on each use: both may be missing when the adapter is registered. */
+	const settings = () => {
+		const { projectId, region } = config();
+		const key = lizardApiKey();
+		return { projectId, region, client: injected ?? createLizardClient(key) };
+	};
+	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+	/** Sandboxes this adapter created in this process, listed even before the session registers them (ADR-0010). */
+	const created = new Set<string>();
+
+	/** The native exec of a short call; rejects unless it exits 0. */
+	const shortCall = async (client: LizardClient, id: string, cmd: string | string[], workdir?: string) => {
+		const { stdout, stderr, exitCode } = await client.exec(id, cmd, { workdir, timeoutMs: SHORT_CALL_MS });
+		if (exitCode !== 0) throw new Error(`command in Lizard Sandbox ${id} exited with ${exitCode}: ${(stderr || stdout).trim()}`);
+		return stdout;
+	};
+	/** Resolves once Sandbox `id` is `status` (the API has no wait). */
+	const waitFor = async (client: LizardClient, id: string, status: "running" | "paused") => {
+		const deadline = Date.now() + STATE_TIMEOUT_MS;
+		for (;;) {
+			const info = await client.getSandbox(id);
+			if (info.status === status) return;
+			if (FAILED_STATES.includes(info.status ?? "") || info.pauseError) {
+				throw new Error(`Lizard Sandbox ${id} is ${info.status}${info.pauseError ? `: ${info.pauseError}` : ""}, not ${status}`);
+			}
+			if (Date.now() > deadline) throw new Error(`Lizard Sandbox ${id} was not ${status} within ${STATE_TIMEOUT_MS / 60_000} minutes (still ${info.status})`);
+			await sleep(pollMs);
+		}
+	};
+
+	/** The runner's published port and access token of each Sandbox; it survives a pause (ADR-0014). */
+	const connections = new Map<string, Promise<{ base: string; token: string }>>();
+	const connection = (id: string) => {
+		let cached = connections.get(id);
+		if (!cached) {
+			const { client } = settings();
+			// shortcut: publishing the port again (a new process, e.g. reattach or prune) is assumed to answer the same
+			// hostname and token; spike #105 did not check it.
+			cached = client.exposePort(id, RUNNER_PORT).then(({ hostname, accessToken }) => ({
+				base: /^https?:\/\//.test(hostname) ? hostname : `https://${hostname}`,
+				token: accessToken,
+			}));
+			connections.set(id, cached);
+			// A failed lookup is forgotten, so the next request tries again.
+			cached.catch(() => connections.delete(id));
+		}
+		return cached;
+	};
+	/**
+	 * A request to the runner of Sandbox `id`; rejects unless it answers 2xx. node:http sets no timeout of its own, unlike
+	 * fetch, whose 300 s ones would cut a silent command: Lizard's proxy holds the headers until the first body byte, and
+	 * a command may print nothing for longer (ADR-0014).
+	 */
+	const runner = async (id: string, method: string, path: string, body?: string | Readable): Promise<IncomingMessage> => {
+		const { base, token } = await connection(id);
+		const url = new URL(path, base);
+		const headers: Record<string, string> = { "X-Lizard-Access-Token": token };
+		if (typeof body === "string") headers["Content-Type"] = "application/json";
+		const request = (url.protocol === "https:" ? https : http).request(url, { method, headers });
+		const response = new Promise<IncomingMessage>((resolve, reject) => {
+			request.on("response", resolve);
+			request.on("error", reject);
+		});
+		if (body === undefined || typeof body === "string") request.end(body);
+		else pipeline(body, request).catch((error) => request.destroy(error));
+		const res = await response;
+		if (res.statusCode! < 200 || res.statusCode! >= 300) {
+			let text = "";
+			for await (const chunk of res) text += chunk;
+			throw new Error(`lizard runner in Sandbox ${id} answered ${path.split("?")[0]} with HTTP ${res.statusCode}: ${text.trim()}`);
+		}
+		return res;
+	};
+	/** Mounts and starts the runner, then waits until it answers. */
+	const startRunner = async (client: LizardClient, id: string) => {
+		await shortCall(client, id, START_RUNNER);
+		const deadline = Date.now() + RUNNER_TIMEOUT_MS;
+		for (;;) {
+			try {
+				(await runner(id, "GET", "/health")).resume();
+				return;
+			} catch (error) {
+				if (Date.now() > deadline) throw new Error(`the runner of Lizard Sandbox ${id} did not answer within ${RUNNER_TIMEOUT_MS / 1000}s (see /var/log/pi-sbx-runner.log there): ${(error as Error).message}`);
+			}
+			await sleep(Math.min(pollMs, 200));
+		}
+	};
+	/** Runs the build script detached and polls it, logging its output, until it writes its exit code. */
+	const build = async (client: LizardClient, id: string, log: (line: string) => void) => {
+		await shortCall(client, id, `setsid nohup sh -c 'sh build.sh; echo $? > exit.tmp; mv exit.tmp exit' >build.log 2>&1 </dev/null &`, BUILD_DIR);
+		const deadline = Date.now() + BUILD_TIMEOUT_MS;
+		let offset = 0;
+		let partial = "";
+		let recent = "";
+		for (;;) {
+			// The exit code first: once it is there, the log read next is complete.
+			const exit = await client.exec(id, ["cat", BUILD_EXIT], { timeoutMs: SHORT_CALL_MS });
+			const { stdout } = await client.exec(id, ["tail", "-c", `+${offset + 1}`, BUILD_LOG], { timeoutMs: SHORT_CALL_MS });
+			offset += Buffer.byteLength(stdout);
+			recent = (recent + stdout).slice(-4000);
+			const lines = (partial + stdout).split("\n");
+			partial = lines.pop()!;
+			for (const line of lines) if (line.trim()) log(line);
+			if (exit.exitCode === 0) {
+				if (partial.trim()) log(partial);
+				const code = Number(exit.stdout.trim());
+				if (code !== 0) throw new Error(`the lizard image build failed (exit ${code}):\n${recent.trim()}`);
+				return;
+			}
+			if (Date.now() > deadline) throw new Error(`the lizard image build did not finish within ${BUILD_TIMEOUT_MS / 60_000} minutes`);
+			await sleep(pollMs);
+		}
+	};
+	const waitForSnapshot = async (client: LizardClient, snapshotId: string) => {
+		const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
+		for (;;) {
+			const { status, error } = await client.getSnapshot(snapshotId);
+			if (status === "ready") return;
+			if (FAILED_SNAPSHOT_STATES.includes(status)) throw new Error(`Lizard snapshot ${snapshotId} is ${status}${error ? `: ${error}` : ""}`);
+			if (Date.now() > deadline) throw new Error(`Lizard snapshot ${snapshotId} was not ready within ${SNAPSHOT_TIMEOUT_MS / 60_000} minutes (still ${status})`);
+			await sleep(pollMs);
+		}
+	};
+
+	return {
+		name: NAME,
+		contract: ["python3"],
+
+		async ensureImage(environment, key, log, { rebuild = false } = {}) {
+			const { projectId, region, client } = settings();
+			const name = `${snapshotPrefix}${key.replace(/^[0-9a-f]{64}/, (hash) => hash.slice(0, SNAPSHOT_HASH_CHARS))}-${region}`;
+			if (!rebuild) {
+				const ready = (await client.listSnapshots(projectId)).filter((s) => s.name === name && s.status === "ready").sort((a, b) => a.createdAt - b.createdAt);
+				// shortcut: a snapshot another session is still taking is taken again instead of awaited; wait for it if
+				// concurrent first sessions on one Environment key become common.
+				if (ready.length) return ready.at(-1)!.id;
+			}
+
+			log(`building snapshot ${name} from ${environment.dir}${rebuild ? " (rebuild)" : ""}`);
+			const { sandboxId } = await client
+				.createSandbox({ projectId, region, template: "base", size: SIZE, timeoutMs: LIFETIME_MS, metadata: { [ADAPTER_LABEL]: NAME } })
+				.catch((error) => Promise.reject(explained(error, "build", region)));
+			try {
+				await waitFor(client, sandboxId, "running");
+				await client.writeFile(sandboxId, `${BUILD_DIR}/context.tar`, buildContext(environment.dir));
+				await shortCall(client, sandboxId, ["tar", "-x", "-f", `${BUILD_DIR}/context.tar`, "-C", BUILD_DIR]);
+				await build(client, sandboxId, log);
+				log(`taking snapshot ${name}`);
+				const snapshot = await client.snapshot(sandboxId, name);
+				await waitForSnapshot(client, snapshot.id);
+				return snapshot.id;
+			} finally {
+				await client.killSandbox(sandboxId).catch(() => {});
+			}
+		},
+
+		async create(image) {
+			const { projectId, region, client } = settings();
+			const { sandboxId } = await client
+				.createSandbox({
+					projectId,
+					region,
+					template: "base",
+					snapshotId: image,
+					size: SIZE,
+					timeoutMs: LIFETIME_MS,
+					metadata: { [ADAPTER_LABEL]: NAME, [SNAPSHOT_LABEL]: image },
+				})
+				.catch((error) => Promise.reject(explained(error, "create", region)));
+			created.add(sandboxId);
+			try {
+				await waitFor(client, sandboxId, "running");
+				await startRunner(client, sandboxId);
+			} catch (error) {
+				await this.destroy(sandboxId).catch(() => {});
+				throw error;
+			}
+			return sandboxId;
+		},
+
+		async stop(id) {
+			const { client } = settings();
+			await client.pauseSandbox(id);
+			await waitFor(client, id, "paused");
+		},
+
+		async resume(id) {
+			const { region, client } = settings();
+			await client.resumeSandbox(id).catch((error) => Promise.reject(explained(error, "resume", region)));
+			await waitFor(client, id, "running");
+			await startRunner(client, id);
+		},
+
+		async destroy(id) {
+			const { client } = settings();
+			connections.delete(id);
+			created.delete(id);
+			await client.killSandbox(id);
+		},
+
+		async exec(id, command, { cwd, env = {}, signal, onData }) {
+			signal?.throwIfAborted();
+			const response = await runner(id, "POST", "/exec", JSON.stringify({ command, env, cwd }));
+			// Lizard's proxy does not forward the request's close: aborting kills the command through the runner (ADR-0014).
+			let execId: string | undefined;
+			let killing: Promise<void> | undefined;
+			const abort = () => {
+				if (!execId) return; // the `p` frame comes first: it aborts then
+				killing ??= runner(id, "POST", `/kill?id=${execId}`).then((r) => void r.resume(), () => {});
+				response.destroy();
+			};
+			signal?.addEventListener("abort", abort, { once: true });
+			try {
+				let exitCode: number | null | undefined;
+				for await (const [kind, payload] of frames(response)) {
+					if (kind === "p") {
+						execId = (JSON.parse(payload.toString()) as { id: string }).id;
+						if (signal?.aborted) abort();
+					} else if (kind === "o") onData?.(payload);
+					else if (kind === "x") exitCode = JSON.parse(payload.toString()) as number | null;
+				}
+				// A stream cut short (a paused Sandbox, a lost connection) is not a result.
+				if (exitCode === undefined) throw new Error(`command in Lizard Sandbox ${id} ended without an exit code`);
+				return { exitCode };
+			} catch (error) {
+				if (signal?.aborted) {
+					await killing;
+					signal.throwIfAborted();
+				}
+				throw error;
+			} finally {
+				signal?.removeEventListener("abort", abort);
+			}
+		},
+
+		async send(id, tar, destination) {
+			(await runner(id, "POST", `/send?path=${encodeURIComponent(destination)}`, tar)).resume();
+		},
+
+		async receive(id, source) {
+			return runner(id, "GET", `/receive?path=${encodeURIComponent(source)}`);
+		},
+
+		async list() {
+			const { client } = settings();
+			// The API's list omits the metadata (spike #105): the registry and this process name the candidates, getSandbox confirms them.
+			const ids = new Set([...created, ...readEntries().filter((e) => e.adapter === NAME).map((e) => e.sandboxId)]);
+			const sandboxes: SandboxInfo[] = [];
+			for (const id of ids) {
+				const info = await client.getSandbox(id).catch((error) => {
+					if (error instanceof LizardApiError && error.status === 404) return undefined;
+					throw error;
+				});
+				// A killed or expired Sandbox is gone: the next use creates a new one.
+				if (!info || info.metadata?.[ADAPTER_LABEL] !== NAME || FAILED_STATES.includes(info.status ?? "")) continue;
+				sandboxes.push({ id, state: info.status === "paused" ? "stopped" : "running" });
+			}
+			return sandboxes;
+		},
+	};
+}

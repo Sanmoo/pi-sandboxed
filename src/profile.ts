@@ -89,11 +89,13 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 	const profile = project.profiles[name];
 	if (!profile) throw new Error(`profile "${name}" not found in .pi-sbx/config.json; profiles: ${names.join(", ")}`);
 	const { environment } = profile;
-	// A cloned repository must not point the adapter at someone else's AWS resources (#35).
-	const ignored =
-		"lambdaMicrovm" in project
+	// A cloned repository must not point the adapter at someone else's cloud resources (#35).
+	const ignored = [
+		...("lambdaMicrovm" in project
 			? [`.pi-sbx/config.json sets "lambdaMicrovm", which is ignored: the lambda-microvm adapter reads it only from your user config (pi-sbx lambda-microvm-setup)`]
-			: [];
+			: []),
+		...("lizard" in project ? [`.pi-sbx/config.json sets "lizard", which is ignored: the lizard adapter reads it only from your user config`] : []),
+	];
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile: only the top-level carry and postCopy.
 	const choice =
 		request.adapter !== undefined

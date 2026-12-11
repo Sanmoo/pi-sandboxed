@@ -9,7 +9,7 @@ The isolated environment where the tools of a sandbox-mode session (and of its c
 _Avoid_: container, VM, box
 
 **Sandbox adapter**:
-The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`); every one implements the same interface (`src/adapter.ts`).
+The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`, `lizard`); every one implements the same interface (`src/adapter.ts`).
 _Avoid_: backend, provider, driver
 
 **Sandbox environment**:
@@ -29,7 +29,7 @@ The unnamed Sandbox profile a session gets without a declared one: in a reposito
 _Avoid_: default profile (that one is declared)
 
 **Environment key**:
-The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter, followed by the Sandbox profile's image settings for the adapter that has them (`lambda-microvm`: architecture and memory).
+The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter, followed by the Sandbox profile's image settings for the adapter that has them (`lambda-microvm`: architecture and memory). `lizard` adds its configured region to the name of the image (a snapshot), which restores only in its own region.
 _Avoid_: image tag, cache key
 
 **Contract**:
