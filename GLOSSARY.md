@@ -29,7 +29,7 @@ The unnamed Sandbox profile a session gets without a declared one: in a reposito
 _Avoid_: default profile (that one is declared)
 
 **Environment key**:
-The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter, followed by the Sandbox profile's image settings for the adapter that has them (`lambda-microvm`: architecture and memory). `lizard` adds its configured region to the name of the image (a snapshot), which restores only in its own region.
+The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter, followed by the Sandbox profile's image settings for the adapter that has them (`lambda-microvm`: architecture and memory). `lizard` names its image (a snapshot) `pi-sbx-<Environment key>-<region>`, the hash shortened to 24 characters: the region, since a snapshot restores only in its own region, enters the identity through that name, not through the Environment key itself.
 _Avoid_: image tag, cache key
 
 **Contract**:
