@@ -75,14 +75,17 @@ chroot ${ROOTFS} sh -c 'command -v python3' >/dev/null 2>&1 || { echo "the Sandb
 
 /**
  * Started by python3 on the base template: chroots into ROOTFS and runs the runner with the image's ENV, read from its
- * JSON so any value survives.
+ * JSON so any value survives. python3 is looked up before the chroot and run with execve: after it, execvpe imports
+ * modules from the base template's stdlib, which the image does not have.
  */
 const LAUNCHER = `import json, os, sys
 root = sys.argv[1]
 env = dict(entry.split("=", 1) for entry in json.load(open(root + "${ENV_PATH}")) or [])
+path = env.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
+exe = next(d + "/python3" for d in path.split(":") if d.startswith("/") and os.access(root + d + "/python3", os.X_OK))
 os.chroot(root)
 os.chdir("/")
-os.execvpe("python3", ["python3", "${RUNNER_PATH}"], env)`;
+os.execve(exe, ["python3", "${RUNNER_PATH}"], env)`;
 
 /**
  * Each create and each resume (a resume boots fresh: no mounts, no processes): mounts, DNS, and the runner, every file
