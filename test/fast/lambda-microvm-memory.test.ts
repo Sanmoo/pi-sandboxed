@@ -67,14 +67,19 @@ const memories = (double: Double) =>
 
 test("a profile's memoryMiB sets the image's minimum memory, and profiles sharing an environment get one image per memory", async () => {
 	const double = lambdaMicrovmsMemoryDouble();
-	const cwd = project({ small: { adapter: "lambda-microvm", environment: "env" }, large: { adapter: "lambda-microvm", environment: "env", memoryMiB: 8192 } }, { default: "small" });
+	const cwd = project(
+		{ small: { adapter: "lambda-microvm", environment: "env" }, large: { adapter: "lambda-microvm", environment: "env", memoryMiB: 8192 }, tiny: { adapter: "lambda-microvm", environment: "env", memoryMiB: 1024 } },
+		{ default: "small" },
+	);
 	const config = configDir();
 	assert.equal((await session(double, {}, { cwd, config })).errors, "");
 	assert.equal((await session(double, { PI_SBX_PROFILE: "large" }, { cwd, config })).errors, "");
-	assert.deepEqual(Object.values(memories(double)).sort(), [[2048], [8192]]);
-	const [small, large] = [...double.images.keys()];
+	assert.equal((await session(double, { PI_SBX_PROFILE: "tiny" }, { cwd, config })).errors, "");
+	assert.deepEqual(Object.values(memories(double)).sort(), [[1024], [2048], [8192]]);
+	const [small, large, tiny] = [...double.images.keys()];
 	assert.match(small, /-arm64-2048$/);
 	assert.match(large, /-arm64-8192$/);
+	assert.match(tiny, /-arm64-1024$/);
 	assert.ok(large.length <= 64);
 });
 
@@ -93,10 +98,10 @@ test("the implicit profile, an ad hoc --adapter lambda-microvm and a profile wit
 	assert.deepEqual(Object.values(memories(plain)), [[2048]]);
 });
 
-test("a memoryMiB other than 2048, 4096 or 8192, or one on another adapter's profile, keeps the session from opening", async () => {
-	const accepted = /invalid project config .*profile "p": "memoryMiB" must be one of 2048, 4096, 8192, got /;
+test("a memoryMiB other than 1024, 2048, 4096 or 8192, or one on another adapter's profile, keeps the session from opening", async () => {
+	const accepted = /invalid project config .*profile "p": "memoryMiB" must be one of 1024, 2048, 4096, 8192, got /;
 	for (const [profile, why] of [
-		...[3000, 1024, 6144, 16384, "4096"].map((memoryMiB) => [{ adapter: "lambda-microvm", environment: "env", memoryMiB }, accepted] as const),
+		...[3000, 512, 6144, 16384, "4096"].map((memoryMiB) => [{ adapter: "lambda-microvm", environment: "env", memoryMiB }, accepted] as const),
 		[{ adapter: "docker", environment: "env", memoryMiB: 4096 }, /invalid project config .*profile "p": "memoryMiB" is for the lambda-microvm adapter only/],
 	] as const) {
 		const double = lambdaMicrovmsMemoryDouble();
