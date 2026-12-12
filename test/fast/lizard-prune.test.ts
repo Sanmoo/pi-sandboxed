@@ -76,6 +76,18 @@ test("an Orphaned Sandbox is destroyed, and its snapshot goes in the same run, u
 	assert.deepEqual(left(), []);
 });
 
+test("--no-images removes the Sandboxes and keeps every snapshot, even one only they used", async () => {
+	const { double, adapter, build, sandbox, left } = setup();
+	await build("a");
+	const id = await sandbox(await build("b"));
+	orphan(id);
+	const r = await run(adapter(), { all: true, noImages: true, yes: true });
+	assert.equal(r.code, 0, r.out);
+	assert.doesNotMatch(r.out, /Unused images/);
+	assert.equal(double.sandboxes.get(id)!.status, "deleted");
+	assert.deepEqual(left(), ["pi-sbx-a-us-east-1", "pi-sbx-b-us-east-1"]);
+});
+
 test("a snapshot taken into use while confirming is not deleted", async () => {
 	const { adapter, build, sandbox, left } = setup();
 	const image = await build("a");

@@ -1,6 +1,6 @@
 // `pi-sbx prune`: removes Orphaned Sandboxes (with `--all`, Resumable and unknown-owner ones too, or exactly the
 // ids given), never one in use. Which is which comes from the ownership registry (ADR-0010). Without ids it also deletes
-// the Unused images of the adapters that have them (#87).
+// the Unused images of the adapters that have them (#87), unless `--no-images`.
 import { formatCost, type SandboxAdapter, type SandboxInfo, type UnusedImage } from "./adapter.ts";
 import { sandboxRecordInFile } from "./lifecycle.ts";
 import { deleteEntry, pidAlive, readEntries, readEntry, type RegistryEntry } from "./registry.ts";
@@ -38,6 +38,8 @@ export interface PruneOptions {
 	all?: boolean;
 	/** Exactly these Sandboxes. */
 	ids?: string[];
+	/** Leave every Unused image alone (`--no-images`). */
+	noImages?: boolean;
 	/** The adapters were named (`--adapter`): one that cannot list is an error and nothing is removed, not skipped. */
 	named?: boolean;
 	/** Destroy without asking. */
@@ -101,7 +103,7 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 		const images: ImageCandidate[] = [];
 		let failures = 0;
 		for (const [name, adapter] of Object.entries(adapters)) {
-			if (options.ids?.length || !listed.has(name) || !adapter.unusedImages || !adapter.deleteImage) continue;
+			if (options.ids?.length || options.noImages || !listed.has(name) || !adapter.unusedImages || !adapter.deleteImage) continue;
 			// An image freed by a Sandbox this run removes counts as unused already.
 			const removing = candidates.filter((c) => c.adapter === name).map((c) => c.id);
 			try {
