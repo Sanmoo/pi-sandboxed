@@ -10,9 +10,9 @@ export interface SandboxEnvironment {
 /** The architectures a lambda-microvm Sandbox runs on. */
 export const ARCHITECTURES = ["arm64", "x86_64"] as const;
 /** The sizes the service's base image accepts within its 8 GB baseline ceiling (ADR-0012). */
-export const MEMORY_SIZES = [2048, 4096, 8192] as const;
-/** The smallest size, with 1 vCPU: every size has 1 vCPU per BASELINE_MIB and costs its multiple of the baseline. */
-export const BASELINE_MIB = MEMORY_SIZES[0];
+export const MEMORY_SIZES = [1024, 2048, 4096, 8192] as const;
+/** The default size, with 1 vCPU: every size has 1 vCPU per BASELINE_MIB and costs its multiple of the baseline (1024 MiB: half). */
+export const BASELINE_MIB = 2048;
 
 /** A Sandbox profile's settings for its image, read by the lambda-microvm adapter only (validation keeps them off the others). */
 export interface ImageSettings {
