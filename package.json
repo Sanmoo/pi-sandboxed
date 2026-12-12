@@ -27,7 +27,8 @@
     "prepare": "git config core.hooksPath .githooks || true",
     "test": "node --test \"test/fast/**/*.test.ts\"",
     "test:slow": "node --test --test-concurrency=1 \"test/slow/**/*.test.ts\"",
-    "test:daytona": "node --test --test-concurrency=1 \"test/remote/**/*.test.ts\"",
+    "test:daytona": "node --test --test-concurrency=1 \"test/remote/daytona-*.test.ts\"",
+    "test:lizard": "node --test --test-concurrency=1 \"test/remote/lizard-*.test.ts\"",
     "typecheck": "tsc"
   },
   "peerDependencies": {

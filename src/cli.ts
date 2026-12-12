@@ -7,17 +7,19 @@ import { createInterface } from "node:readline/promises";
 import { createDaytonaAdapter, daytonaApiKey } from "./adapters/daytona.ts";
 import { createDockerAdapter, createDockerDindAdapter } from "./adapters/docker.ts";
 import { createLambdaMicrovmAdapter } from "./adapters/lambda-microvm.ts";
+import { createLizardAdapter, hasLizardApiKey } from "./adapters/lizard.ts";
 import { readConfig } from "./config.ts";
 import { githubSetup } from "./github-setup.ts";
 import { lambdaMicrovmSetup } from "./lambda-microvm-setup.ts";
+import { lizardSetup } from "./lizard-setup.ts";
 import { prune } from "./prune.ts";
 
-export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microvm"];
+export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microvm", "lizard"];
 
-/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`, `lambda-microvm-setup`); each resolves to an exit code. */
+/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`, `lambda-microvm-setup`, `lizard-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key,
-	// lambda-microvm without its config.
+	// lambda-microvm without its config, lizard without its config or key.
 	prune: async (args) => {
 		const unknown = args.find((a) => a.startsWith("-") && a !== "--all" && a !== "--yes");
 		if (unknown) throw new Error(`prune: unknown option ${unknown}; usage: pi-sbx prune [--all] [--yes] [<id>...]`);
@@ -28,6 +30,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 			"docker-dind": createDockerDindAdapter(),
 			...(daytonaApiKey() && { daytona: createDaytonaAdapter() }),
 			...(readConfig().lambdaMicrovm && { "lambda-microvm": createLambdaMicrovmAdapter() }),
+			...(readConfig().lizard && hasLizardApiKey() && { lizard: createLizardAdapter() }),
 		};
 		const tty = process.stdin.isTTY && process.stdout.isTTY;
 		return prune(
@@ -38,6 +41,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 	},
 	"github-setup": githubSetup,
 	"lambda-microvm-setup": lambdaMicrovmSetup,
+	"lizard-setup": lizardSetup,
 };
 
 async function confirm(question: string): Promise<boolean> {

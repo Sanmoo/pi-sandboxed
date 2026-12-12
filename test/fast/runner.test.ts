@@ -1,0 +1,108 @@
+// The runner's HTTP API (ADR-0009, ADR-0014), with the real runner started as a local process: what a proxy that holds
+// the headers until the first body byte and never forwards the request's close (Lizard's) needs from it.
+import assert from "node:assert/strict";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { after, before, test } from "node:test";
+import { RUNNER_SOURCE } from "../../src/adapters/lambda-microvm.ts";
+import { tempDir } from "../helpers/temp.ts";
+
+let runner: ChildProcess;
+let endpoint: string;
+
+before(async () => {
+	const port = async () => {
+		const server = createServer().listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const { port } = server.address() as { port: number };
+		server.close();
+		return port;
+	};
+	const [api, hooks] = [await port(), await port()];
+	runner = spawn("python3", ["-I", RUNNER_SOURCE], {
+		env: { PATH: process.env.PATH, PI_SBX_RUNNER_PORT: String(api), PI_SBX_RUNNER_HOOKS_PORT: String(hooks) },
+		stdio: ["ignore", "inherit", "inherit"],
+		detached: true,
+	});
+	endpoint = `http://127.0.0.1:${api}`;
+	for (let i = 0; !(await fetch(`${endpoint}/health`).catch(() => undefined))?.ok; i++) {
+		assert.ok(i < 100, "the runner did not start");
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+});
+after(() => {
+	try {
+		process.kill(-runner.pid!, "SIGKILL");
+	} catch {}
+});
+
+/** Starts an exec and reads its frames (a type byte, a 4-byte big-endian length, the payload) one at a time. */
+async function exec(command: string) {
+	const response = await fetch(`${endpoint}/exec`, {
+		method: "POST",
+		body: JSON.stringify({ command, env: {}, cwd: tempDir("runner-cwd") }),
+	});
+	const reader = response.body!.getReader();
+	let buffer = Buffer.alloc(0);
+	const next = async (): Promise<[string, Buffer] | undefined> => {
+		while (buffer.length < 5 || buffer.length < 5 + buffer.readUInt32BE(1)) {
+			const { done, value } = await reader.read();
+			if (done) return undefined;
+			buffer = Buffer.concat([buffer, value]);
+		}
+		const end = 5 + buffer.readUInt32BE(1);
+		const frame: [string, Buffer] = [String.fromCharCode(buffer[0]), buffer.subarray(5, end)];
+		buffer = buffer.subarray(end);
+		return frame;
+	};
+	return { response, next };
+}
+
+/** Whether a process of the group led by `pgid` still runs (orphans may linger as zombies until someone reaps them). */
+const groupRuns = (pgid: number) =>
+	execFileSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" })
+		.split("\n")
+		.some((line) => line.trim().split(/\s+/)[0] === String(pgid) && !line.includes("Z"));
+
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+test("an exec of a silent command answers headers and a first frame with the exec id and pid before the command ends", async () => {
+	const started = Date.now();
+	const { response, next } = await exec("sleep 5");
+	assert.equal(response.status, 200);
+	const [kind, payload] = (await next())!;
+	assert.ok(Date.now() - started < 2000, "the first frame came before the command ended");
+	assert.equal(kind, "p");
+	const { id, pid } = JSON.parse(payload.toString());
+	assert.equal(typeof id, "string");
+	assert.ok(alive(pid), "the pid is the running command's");
+	await fetch(`${endpoint}/kill?id=${id}`, { method: "POST" });
+});
+
+test("the kill route kills the open exec's whole process group, and the exec ends without an exit code", async () => {
+	const { next } = await exec("sleep 30 & sleep 30");
+	const { id, pid } = JSON.parse((await next())![1].toString());
+	assert.equal((await fetch(`${endpoint}/kill?id=${id}`, { method: "POST" })).status, 204);
+	assert.deepEqual(await next(), ["x", Buffer.from("null")]);
+	assert.equal(await next(), undefined);
+	assert.ok(!groupRuns(pid), "no process of the group is left");
+	assert.equal((await fetch(`${endpoint}/kill?id=${id}`, { method: "POST" })).status, 404, "a finished exec is unknown");
+});
+
+test("the kill route kills nothing for an unknown id", async () => {
+	const { next } = await exec("sleep 0.5; echo done");
+	const [, payload] = (await next())!;
+	assert.equal((await fetch(`${endpoint}/kill?id=unknown`, { method: "POST" })).status, 404);
+	assert.equal((await fetch(`${endpoint}/kill`, { method: "POST" })).status, 404);
+	assert.deepEqual(await next(), ["o", Buffer.from("done\n")]);
+	assert.deepEqual(await next(), ["x", Buffer.from("0")]);
+	assert.ok(JSON.parse(payload.toString()).pid);
+});

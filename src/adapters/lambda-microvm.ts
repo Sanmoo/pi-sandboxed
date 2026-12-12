@@ -571,7 +571,7 @@ export function createLambdaMicrovmAdapter({
 }
 
 /** The runner's exec frames: a type byte, a 4-byte big-endian length, the payload. */
-async function* frames(body: ReadableStream<Uint8Array>): AsyncGenerator<[string, Buffer]> {
+export async function* frames(body: AsyncIterable<Uint8Array>): AsyncGenerator<[string, Buffer]> {
 	let pending = Buffer.alloc(0);
 	for await (const chunk of body) {
 		pending = Buffer.concat([pending, chunk]);

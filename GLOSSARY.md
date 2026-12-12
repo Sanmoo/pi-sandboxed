@@ -9,7 +9,7 @@ The isolated environment where the tools of a sandbox-mode session (and of its c
 _Avoid_: container, VM, box
 
 **Sandbox adapter**:
-The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`); every one implements the same interface (`src/adapter.ts`).
+The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`, `lizard`); every one implements the same interface (`src/adapter.ts`).
 _Avoid_: backend, provider, driver
 
 **Sandbox environment**:
@@ -17,7 +17,7 @@ A directory holding a Dockerfile, the whole build context of a Sandbox image: on
 _Avoid_: devcontainer, image definition, template; and Lizard's "environment" (a set of variables) is a different thing
 
 **Sandbox profile**:
-A named choice of Sandbox adapter and Sandbox environment, of what a new Sandbox receives besides the checkout, and of its image settings, declared by a repository, one of which is its default.
+A named choice of Sandbox adapter and Sandbox environment, of what a new Sandbox receives besides the checkout, of its image settings, and, for `lizard`, of its size (`nano`, `mini`, `small`, `medium`, `large` or `big`, `small` by default), declared by a repository, one of which is its default. The size applies when the Sandbox is created from the image and is not part of the Environment key: changing it rebuilds nothing.
 _Avoid_: preset, mode, config
 
 **Image settings**:
@@ -29,7 +29,7 @@ The unnamed Sandbox profile a session gets without a declared one: in a reposito
 _Avoid_: default profile (that one is declared)
 
 **Environment key**:
-The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter, followed by the Sandbox profile's image settings for the adapter that has them (`lambda-microvm`: architecture and memory).
+The identity of a built image: a canonical hash of the Sandbox environment (sorted paths with each file's sha256) plus the adapter, followed by the Sandbox profile's image settings for the adapter that has them (`lambda-microvm`: architecture and memory). `lizard` names its image (a snapshot) `pi-sbx-<Environment key>-<region>`, the hash shortened to 24 characters: the region, since a snapshot restores only in its own region, enters the identity through that name, not through the Environment key itself.
 _Avoid_: image tag, cache key
 
 **Contract**:
