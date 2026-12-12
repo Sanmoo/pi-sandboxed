@@ -74,7 +74,7 @@ A checkout whose `origin` is on GitHub needs a token: without one the session do
 ### Removing Sandboxes
 
 ```sh
-pi-sbx prune [--all | <id>...] [--yes]
+pi-sbx prune [--adapter <name>]... [--all | <id>...] [--yes]
 ```
 
 A quit session leaves its Sandbox stopped, for a resume to reattach. `pi-sbx prune` looks at the Sandboxes of every adapter reachable from your machine (one that cannot list is skipped) and classifies each through a registry pi-sbx keeps in `<config dir>/sandboxes/`, one file per Sandbox written by the session holding it:
@@ -83,6 +83,8 @@ A quit session leaves its Sandbox stopped, for a resume to reattach. `pi-sbx pru
 - **Orphaned**: no session would reattach it any more: every session that used it is gone (or never had a session file), or replaced it (`--recreate`, a replacement after it ended). `pi-sbx prune` removes these.
 - **Resumable**: stopped, and a session would still reattach it on `-c`/`--resume`, however old. Only `--all` or its id removes it.
 - **unknown owner**: not in the registry (created before it, or on another machine). Only `--all` or its id removes it.
+
+`--adapter <name>` (repeatable, an exact adapter name: `docker` leaves `docker-dind` alone) limits every form to the adapters named: only they are listed, and only their Sandboxes and Unused images are removed; the others are not even contacted. A name that is no adapter, a named adapter that is not set up (no key, no config) or one that cannot list is an error, and nothing is removed. Filters of different kinds, when more come, combine with AND; values of the same filter with OR.
 
 `pi-sbx prune <id>...` removes exactly those Sandboxes; an id in use, or one no adapter lists, is an error and nothing is removed. Every form first lists what it would remove, grouped by repository: adapter, id, class, sessions, last use, the Cost estimate on charging adapters (left out when its lookup fails) and `uncommitted changes at the last turn` when the last turn left some. Then it asks, and removes nothing unless you answer yes; `--yes` skips the question. Without a terminal and without `--yes` it prints the list, removes nothing and exits non-zero. With nothing to remove it says so and exits 0. Right before each removal it reads the Sandbox's state and registry entry again, and skips with a warning one taken into use meanwhile. A failed removal makes the exit non-zero. Registry entries of removed Sandboxes, and of Sandboxes their adapter no longer lists, are deleted.
 

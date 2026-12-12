@@ -12,30 +12,35 @@ import { readConfig } from "./config.ts";
 import { githubSetup } from "./github-setup.ts";
 import { lambdaMicrovmSetup } from "./lambda-microvm-setup.ts";
 import { lizardSetup } from "./lizard-setup.ts";
+import type { SandboxAdapter } from "./adapter.ts";
 import { prune } from "./prune.ts";
 
 export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microvm", "lizard"];
 
 /** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`, `lambda-microvm-setup`, `lizard-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
-	// Adapters reachable from this machine; an unavailable one (no Docker) is skipped, daytona silently without a key,
-	// lambda-microvm without its config, lizard without its config or key.
 	prune: async (args) => {
-		const unknown = args.find((a) => a.startsWith("-") && a !== "--all" && a !== "--yes");
-		if (unknown) throw new Error(`prune: unknown option ${unknown}; usage: pi-sbx prune [--all] [--yes] [<id>...]`);
-		const ids = args.filter((a) => !a.startsWith("-"));
-		if (ids.length && args.includes("--all")) throw new Error("prune: give either --all or Sandbox ids, not both");
-		const adapters = {
-			docker: createDockerAdapter(),
-			"docker-dind": createDockerDindAdapter(),
-			...(daytonaApiKey() && { daytona: createDaytonaAdapter() }),
-			...(readConfig().lambdaMicrovm && { "lambda-microvm": createLambdaMicrovmAdapter() }),
-			...(readConfig().lizard && hasLizardApiKey() && { lizard: createLizardAdapter() }),
-		};
+		const usage = "usage: pi-sbx prune [--adapter <name>]... [--all | <id>...] [--yes]";
+		const named: string[] = [];
+		const rest: string[] = [];
+		for (let i = 0; i < args.length; i++) {
+			const [flag, inline] = args[i].split(/=(.*)/s);
+			if (flag !== "--adapter") rest.push(args[i]);
+			else {
+				const value = inline ?? args[++i];
+				if (!value) throw new Error(`prune: --adapter needs a value; ${usage}`);
+				named.push(value);
+			}
+		}
+		const unknown = rest.find((a) => a.startsWith("-") && a !== "--all" && a !== "--yes");
+		if (unknown) throw new Error(`prune: unknown option ${unknown}; ${usage}`);
+		const ids = rest.filter((a) => !a.startsWith("-"));
+		if (ids.length && rest.includes("--all")) throw new Error("prune: give either --all or Sandbox ids, not both");
+		const adapters = pruneAdapters(named);
 		const tty = process.stdin.isTTY && process.stdout.isTTY;
 		return prune(
 			adapters,
-			{ all: args.includes("--all"), yes: args.includes("--yes"), ids, confirm: tty ? confirm : undefined },
+			{ all: rest.includes("--all"), yes: rest.includes("--yes"), ids, named: named.length > 0, confirm: tty ? confirm : undefined },
 			(line) => console.log(line),
 		);
 	},
@@ -43,6 +48,34 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 	"lambda-microvm-setup": lambdaMicrovmSetup,
 	"lizard-setup": lizardSetup,
 };
+
+/**
+ * The adapters `pi-sbx prune` looks at: those `named` (`--adapter`), else every one reachable from this machine. Without
+ * names an unavailable one is left out (daytona without a key, lambda-microvm without its config, lizard without its
+ * config or key); a named one that is unavailable, or a name that is no adapter, is an error.
+ */
+export function pruneAdapters(named: string[]): Record<string, SandboxAdapter> {
+	const unknown = named.find((n) => !ADAPTER_NAMES.includes(n));
+	if (unknown) throw new Error(`prune: unknown adapter "${unknown}"; expected one of: ${ADAPTER_NAMES.join(", ")}`);
+	const config = readConfig();
+	/** Why each adapter is unavailable, or undefined when it is available. */
+	const missing: Record<string, string | undefined> = {
+		daytona: daytonaApiKey() ? undefined : "no Daytona API key: set DAYTONA_API_KEY or daytona-api-key in the pi-sbx config dir",
+		"lambda-microvm": config.lambdaMicrovm ? undefined : "not set up: run pi-sbx lambda-microvm-setup",
+		lizard: !config.lizard ? "not set up: run pi-sbx lizard-setup" : hasLizardApiKey() ? undefined : "no Lizard API key: set LIZARD_API_KEY or run pi-sbx lizard-setup",
+	};
+	const unavailable = named.find((n) => missing[n]);
+	if (unavailable) throw new Error(`prune: adapter ${unavailable} is unavailable (${missing[unavailable]})`);
+	const create: Record<string, () => SandboxAdapter> = {
+		docker: createDockerAdapter,
+		"docker-dind": createDockerDindAdapter,
+		daytona: createDaytonaAdapter,
+		"lambda-microvm": createLambdaMicrovmAdapter,
+		lizard: createLizardAdapter,
+	};
+	const chosen = named.length ? [...new Set(named)] : ADAPTER_NAMES.filter((n) => !missing[n]);
+	return Object.fromEntries(chosen.map((n) => [n, create[n]()]));
+}
 
 async function confirm(question: string): Promise<boolean> {
 	const rl = createInterface({ input: process.stdin, output: process.stdout });
