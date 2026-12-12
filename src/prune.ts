@@ -46,7 +46,7 @@ export interface PruneOptions {
 	confirm?: (question: string) => Promise<boolean>;
 }
 
-interface Candidate extends Classification {
+export interface Candidate extends Classification {
 	adapter: string;
 	id: string;
 	entry?: RegistryEntry;
@@ -205,17 +205,22 @@ function showList(candidates: Candidate[], log: (line: string) => void) {
 	const repositories = [...new Set(candidates.map((c) => c.entry?.repository))];
 	for (const repository of repositories) {
 		log(repository ?? "(repository unknown)");
-		for (const c of candidates.filter((c) => c.entry?.repository === repository)) {
-			const e = c.entry;
-			const parts = [
-				`${c.adapter} ${c.id}`,
-				c.class,
-				e?.sessions.length ? `session ${e.sessions.map((s) => s.id).join(", ")}` : undefined,
-				e ? `last use ${new Date(e.lastUse).toLocaleString()}` : undefined,
-				c.cost === undefined ? undefined : formatCost(c.cost),
-				e?.uncommitted ? "uncommitted changes at the last turn" : undefined,
-			];
-			log(`  ${parts.filter(Boolean).join(" · ")}`);
-		}
+		for (const c of candidates.filter((c) => c.entry?.repository === repository)) log(`  ${describe(c)}`);
 	}
+}
+
+/** One Sandbox's line, `state` and `worktree` (the place it was opened) only when given; shared with `pi-sbx list`. */
+export function describe(c: Candidate & { state?: string; worktree?: string }): string {
+	const e = c.entry;
+	const parts = [
+		`${c.adapter} ${c.id}`,
+		c.state,
+		c.class,
+		c.worktree && `worktree ${c.worktree}`,
+		e?.sessions.length ? `session ${e.sessions.map((s) => s.id).join(", ")}` : undefined,
+		e ? `last use ${new Date(e.lastUse).toLocaleString()}` : undefined,
+		c.cost === undefined ? undefined : formatCost(c.cost),
+		e?.uncommitted ? "uncommitted changes at the last turn" : undefined,
+	];
+	return parts.filter(Boolean).join(" · ");
 }

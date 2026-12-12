@@ -13,12 +13,18 @@ import { githubSetup } from "./github-setup.ts";
 import { lambdaMicrovmSetup } from "./lambda-microvm-setup.ts";
 import { lizardSetup } from "./lizard-setup.ts";
 import type { SandboxAdapter } from "./adapter.ts";
+import { list } from "./list.ts";
 import { prune } from "./prune.ts";
 
 export const ADAPTER_NAMES = ["docker", "docker-dind", "daytona", "lambda-microvm", "lizard"];
 
-/** pi-sbx's own subcommands, by first argument (`prune`, `github-setup`, `lambda-microvm-setup`, `lizard-setup`); each resolves to an exit code. */
+/** pi-sbx's own subcommands, by first argument (`list`, `prune`, `github-setup`, `lambda-microvm-setup`, `lizard-setup`); each resolves to an exit code. */
 const subcommands: Record<string, (args: string[]) => Promise<number>> = {
+	list: async (args) => {
+		const unknown = args.find((a) => a !== "--all");
+		if (unknown) throw new Error(`list: unknown argument ${unknown}; usage: pi-sbx list [--all]`);
+		return list(pruneAdapters([]), { all: args.includes("--all"), cwd: process.cwd() }, (line) => console.log(line));
+	},
 	prune: async (args) => {
 		const usage = "usage: pi-sbx prune [--adapter <name>]... [--all | <id>...] [--yes]";
 		const named: string[] = [];
