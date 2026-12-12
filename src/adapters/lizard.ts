@@ -5,7 +5,7 @@
 // publishes, which lets through only requests carrying the Sandbox's access token: the runner trusts what it lets
 // through. The native exec serves only short calls: it kills a command at 600 s.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -150,13 +150,25 @@ export function lizardConfig(): LizardConfig {
 	return config;
 }
 
-/** Whether `LIZARD_API_KEY` is set, for callers that skip the adapter without it. */
-export const hasLizardApiKey = () => Boolean(process.env.LIZARD_API_KEY);
+/** Where the Lizard API key can be kept instead of LIZARD_API_KEY (owner-only; `pi-sbx lizard-setup` can write it). */
+export const lizardKeyFile = () => join(configDir(), "lizard-api-key");
 
-/** `LIZARD_API_KEY`; without it the adapter cannot run, and the error points to `pi-sbx lizard-setup`. */
+/** LIZARD_API_KEY, else the key file's content; undefined when neither has one. */
+export function readLizardApiKey(): string | undefined {
+	const file = lizardKeyFile();
+	return process.env.LIZARD_API_KEY || (existsSync(file) && readFileSync(file, "utf8").trim()) || undefined;
+}
+
+/** Whether a Lizard API key is available, for callers that skip the adapter without it. */
+export const hasLizardApiKey = () => Boolean(readLizardApiKey());
+
+/** The Lizard API key; without it the adapter cannot run, and the error points to `pi-sbx lizard-setup`. */
 export function lizardApiKey(): string {
-	const key = process.env.LIZARD_API_KEY;
-	if (!key) throw new Error("the lizard adapter needs your Lizard API key in LIZARD_API_KEY: set it and run pi-sbx lizard-setup");
+	const key = readLizardApiKey();
+	if (!key)
+		throw new Error(
+			`the lizard adapter needs your Lizard API key in LIZARD_API_KEY or ${lizardKeyFile()}: set it and run pi-sbx lizard-setup`,
+		);
 	return key;
 }
 

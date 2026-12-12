@@ -1,7 +1,9 @@
-// `pi-sbx lizard-setup`: checks LIZARD_API_KEY, asks the Lizard project and region and saves the `lizard` block (ADR-0014).
-import { mkdirSync } from "node:fs";
+// `pi-sbx lizard-setup`: checks the Lizard API key, asks the Lizard project and region and saves the `lizard` block
+// (ADR-0014); it can also save LIZARD_API_KEY in the owner-only key file, so the variable is no longer needed.
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { lizardKeyFile, readLizardApiKey } from "./adapters/lizard.ts";
 import { createLizardClient, LizardApiError, type LizardProject } from "./adapters/lizard-api.ts";
 import { configDir, type LizardConfig, readConfig, writeFileAtomic } from "./config.ts";
 
@@ -12,13 +14,16 @@ export async function lizardSetup(): Promise<number> {
 	// An invalid config fails here, before anything is asked.
 	const saved = readConfig().lizard;
 	const fail = (why: string) => (process.stderr.write(`pi-sbx: ${why}; nothing saved\n`), 1);
-	const key = process.env.LIZARD_API_KEY;
-	if (!key) return fail("set LIZARD_API_KEY to your Lizard API key (create one in your Lizard account) and run lizard-setup again");
+	const key = readLizardApiKey();
+	if (!key)
+		return fail(
+			`set LIZARD_API_KEY to your Lizard API key (create one in your Lizard account), or put it in ${lizardKeyFile()}, and run lizard-setup again`,
+		);
 	let projects: LizardProject[];
 	try {
 		projects = await createLizardClient(key).listProjects();
 	} catch (error) {
-		if (error instanceof LizardApiError && error.status === 401) return fail("Lizard refused LIZARD_API_KEY as invalid or revoked");
+		if (error instanceof LizardApiError && error.status === 401) return fail("Lizard refused the LIZARD_API_KEY as invalid or revoked");
 		throw error;
 	}
 	if (!projects.length) return fail("your Lizard account has no project; create one and run lizard-setup again");
@@ -45,6 +50,14 @@ export async function lizardSetup(): Promise<number> {
 		mkdirSync(configDir(), { recursive: true });
 		writeFileAtomic(file, `${JSON.stringify({ ...readConfig(), lizard }, null, 2)}\n`);
 		console.log(`Saved lizard (project ${project.name}, region ${region}) in ${file}.`);
+
+		// Offered only when the key came from the variable and the file doesn't hold it yet; end of input means no.
+		const keyFile = lizardKeyFile();
+		const inFile = existsSync(keyFile) && readFileSync(keyFile, "utf8").trim() === key;
+		if (!inFile && (await ask(`Save LIZARD_API_KEY in the key file ${keyFile} (owner-only), so the variable is not needed? (y/n)`, "n"))?.toLowerCase().startsWith("y")) {
+			writeFileAtomic(keyFile, `${key}\n`, 0o600);
+			console.log(`Saved the key in ${keyFile}.`);
+		}
 		return 0;
 	} finally {
 		await lines.return?.();

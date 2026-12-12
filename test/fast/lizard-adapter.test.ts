@@ -7,7 +7,15 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createLizardAdapter, DISK_USAGE, LIFETIME_MS, START_RUNNER } from "../../src/adapters/lizard.ts";
+import {
+	createLizardAdapter,
+	DISK_USAGE,
+	hasLizardApiKey,
+	LIFETIME_MS,
+	lizardApiKey,
+	lizardKeyFile,
+	START_RUNNER,
+} from "../../src/adapters/lizard.ts";
 import { LizardApiError } from "../../src/adapters/lizard-api.ts";
 import type { LizardConfig } from "../../src/config.ts";
 import { updateEntry } from "../../src/registry.ts";
@@ -230,4 +238,23 @@ test("without the lizard block or LIZARD_API_KEY nothing is called and the error
 		process.env.LIZARD_API_KEY = "liz_test";
 	}
 	assert.deepEqual(double.calls, []);
+});
+
+test("without LIZARD_API_KEY the key is read from the key file, and the error names both", () => {
+	const saved = { env: process.env.LIZARD_API_KEY, dir: process.env.PI_SBX_CONFIG_DIR };
+	delete process.env.LIZARD_API_KEY;
+	process.env.PI_SBX_CONFIG_DIR = tempDir("config");
+	try {
+		assert.equal(hasLizardApiKey(), false);
+		assert.throws(lizardApiKey, (e: Error) => e.message.includes("LIZARD_API_KEY") && e.message.includes(lizardKeyFile()));
+		mkdirSync(process.env.PI_SBX_CONFIG_DIR, { recursive: true });
+		writeFileSync(lizardKeyFile(), "liz_from_file\n");
+		assert.equal(hasLizardApiKey(), true);
+		assert.equal(lizardApiKey(), "liz_from_file");
+		process.env.LIZARD_API_KEY = "liz_env";
+		assert.equal(lizardApiKey(), "liz_env", "the variable wins");
+	} finally {
+		process.env.LIZARD_API_KEY = saved.env;
+		process.env.PI_SBX_CONFIG_DIR = saved.dir;
+	}
 });
