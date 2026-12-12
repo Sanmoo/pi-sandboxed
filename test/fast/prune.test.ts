@@ -189,6 +189,18 @@ test("registry entries of Sandboxes their adapter no longer lists are deleted, u
 	assert.ok(readEntry("broken", "sbx-8"), "kept: its adapter could not list");
 });
 
+test("a named adapter that cannot list is an error and nothing is removed, on the others either", async () => {
+	const adapter = await fixture();
+	const broken = createTempDirAdapter("broken");
+	broken.list = async () => {
+		throw new Error("daemon not running");
+	};
+	const r = await run({ double: adapter, broken }, { named: true, all: true, yes: true });
+	assert.equal(r.code, 1);
+	assert.equal(r.out, "broken: cannot list (daemon not running), nothing removed");
+	assert.deepEqual(await ids(adapter), ["sbx-1", "sbx-2", "sbx-3", "sbx-4", "sbx-5"]);
+});
+
 test("the registry cleanup keeps an unlisted entry held by a live pi or written since the listing", async () => {
 	const adapter = await adapterWith(1, ["sbx-1"]);
 	register("sbx-7", { pid: process.pid });

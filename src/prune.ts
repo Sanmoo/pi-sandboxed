@@ -38,6 +38,8 @@ export interface PruneOptions {
 	all?: boolean;
 	/** Exactly these Sandboxes. */
 	ids?: string[];
+	/** The adapters were named (`--adapter`): one that cannot list is an error and nothing is removed, not skipped. */
+	named?: boolean;
 	/** Destroy without asking. */
 	yes?: boolean;
 	/** Asks a yes/no question; undefined without a terminal. */
@@ -65,7 +67,11 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 		try {
 			listed.set(name, await adapter.list());
 		} catch (error) {
-			log(`${name}: skipped (${message(error)})`);
+			if (!options.named) log(`${name}: skipped (${message(error)})`);
+			else {
+				log(`${name}: cannot list (${message(error)}), nothing removed`);
+				return 1;
+			}
 		}
 	}
 	const entries = readEntries();
