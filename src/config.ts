@@ -23,7 +23,7 @@ export interface Config {
 	idleStopMinutes?: number;
 	/** The AWS resources of the lambda-microvm adapter, saved by `pi-sbx lambda-microvm-setup`; user config only. */
 	lambdaMicrovm?: LambdaMicrovmConfig;
-	/** Where the lizard adapter creates its Sandboxes and snapshots; user config only. The API key comes from `LIZARD_API_KEY`. */
+	/** Where the lizard adapter creates its Sandboxes and snapshots; user config only. The API key comes from `LIZARD_API_KEY` or the key file (`lizardKeyFile`). */
 	lizard?: LizardConfig;
 }
 

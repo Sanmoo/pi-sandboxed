@@ -1,7 +1,7 @@
 // Seam 3: `pi-sbx lizard-setup` run as a process against a fake Lizard API served locally (LIZARD_API_URL).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -35,15 +35,22 @@ interface Run {
 	stderr: string;
 	config?: Record<string, any>;
 	configText?: string;
+	/** The key file's content and permission bits, when it exists. */
+	keyFile?: { text: string; mode: number };
 	requests: string[];
 }
 
 /** Runs `pi-sbx lizard-setup` typing `input`, with `key` as LIZARD_API_KEY (unset when empty); `config` is written first. */
-async function runSetup(input: string, { key = KEY, config }: { key?: string; config?: object } = {}): Promise<Run> {
+async function runSetup(
+	input: string,
+	{ key = KEY, config, keyFile }: { key?: string; config?: object; keyFile?: string } = {},
+): Promise<Run> {
 	const home = tempDir("lizard-setup");
 	const configDir = join(home, "config");
 	const configFile = join(configDir, "config.json");
+	const keyPath = join(configDir, "lizard-api-key");
 	if (config) mkdirSync(configDir, { recursive: true }), writeFileSync(configFile, JSON.stringify(config));
+	if (keyFile) mkdirSync(configDir, { recursive: true }), writeFileSync(keyPath, keyFile);
 	const lizard = await fakeLizard();
 	try {
 		const child = spawn(process.execPath, [join(repoRoot, "bin/pi-sbx.js"), "lizard-setup"], {
@@ -57,7 +64,8 @@ async function runSetup(input: string, { key = KEY, config }: { key?: string; co
 		child.stdin.end(input);
 		const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
 		const configText = existsSync(configFile) ? readFileSync(configFile, "utf8") : undefined;
-		return { status, stdout, stderr, configText, config: configText && JSON.parse(configText), requests: lizard.requests };
+		const keyFileState = existsSync(keyPath) ? { text: readFileSync(keyPath, "utf8"), mode: statSync(keyPath).mode & 0o777 } : undefined;
+		return { status, stdout, stderr, configText, config: configText && JSON.parse(configText), keyFile: keyFileState, requests: lizard.requests };
 	} finally {
 		lizard.close();
 	}
@@ -69,7 +77,22 @@ test("setup lists the account's projects and saves the chosen one with the US re
 	for (const p of PROJECTS) assert.match(r.stdout, new RegExp(`${p.name}.*${p.id}`));
 	assert.match(r.stdout, /us-east-1/);
 	assert.deepEqual(r.config, { lizard: { projectId: "proj-b", region: "us-east-1" } });
-	assert.ok(!r.configText?.includes(KEY), "the key is never saved");
+	assert.ok(!r.configText?.includes(KEY), "the key never goes in config.json");
+	assert.equal(r.keyFile, undefined, "the key file is only written when asked");
+});
+
+test("setup can save LIZARD_API_KEY in an owner-only key file", async () => {
+	const r = await runSetup("1\n\ny\n");
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(r.keyFile, { text: `${KEY}\n`, mode: 0o600 });
+	assert.ok(!r.configText?.includes(KEY));
+});
+
+test("without LIZARD_API_KEY setup uses the key file and does not offer to save it again", async () => {
+	const r = await runSetup("1\n\n", { key: "", keyFile: `${KEY}\n` });
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(r.config, { lizard: { projectId: "proj-a", region: "us-east-1" } });
+	assert.doesNotMatch(r.stdout, /key file/i);
 });
 
 test("a project can be chosen by id and the region typed", async () => {
@@ -82,6 +105,7 @@ test("without LIZARD_API_KEY setup says to set it, calls nothing and saves nothi
 	const r = await runSetup("1\n\n", { key: "" });
 	assert.notEqual(r.status, 0);
 	assert.match(r.stderr, /LIZARD_API_KEY/);
+	assert.match(r.stderr, /lizard-api-key/);
 	assert.match(r.stderr, /nothing saved/);
 	assert.deepEqual(r.requests, []);
 	assert.equal(r.configText, undefined);
