@@ -39,4 +39,5 @@ test("prune's arguments: --adapter needs a value, and the errors come before any
 	await assert.rejects(main(["prune", "--adapter=dockr", "--yes"]), /unknown adapter "dockr"/);
 	await assert.rejects(main(["prune", "--adapter", "docker", "--all", "sbx-1"]), /either --all or Sandbox ids/);
 	await assert.rejects(main(["prune", "--adapter", "docker", "--force"]), /unknown option --force/);
+	await assert.rejects(main(["prune", "--no-images", "--all", "sbx-1"]), /either --all or Sandbox ids/, "--no-images is an option");
 });

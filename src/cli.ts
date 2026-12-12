@@ -26,7 +26,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 		return list(pruneAdapters([]), { all: args.includes("--all"), cwd: process.cwd() }, (line) => console.log(line));
 	},
 	prune: async (args) => {
-		const usage = "usage: pi-sbx prune [--adapter <name>]... [--all | <id>...] [--yes]";
+		const usage = "usage: pi-sbx prune [--adapter <name>]... [--all | <id>...] [--no-images] [--yes]";
 		const named: string[] = [];
 		const rest: string[] = [];
 		for (let i = 0; i < args.length; i++) {
@@ -38,7 +38,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 				named.push(value);
 			}
 		}
-		const unknown = rest.find((a) => a.startsWith("-") && a !== "--all" && a !== "--yes");
+		const unknown = rest.find((a) => a.startsWith("-") && a !== "--all" && a !== "--yes" && a !== "--no-images");
 		if (unknown) throw new Error(`prune: unknown option ${unknown}; ${usage}`);
 		const ids = rest.filter((a) => !a.startsWith("-"));
 		if (ids.length && rest.includes("--all")) throw new Error("prune: give either --all or Sandbox ids, not both");
@@ -46,7 +46,7 @@ const subcommands: Record<string, (args: string[]) => Promise<number>> = {
 		const tty = process.stdin.isTTY && process.stdout.isTTY;
 		return prune(
 			adapters,
-			{ all: rest.includes("--all"), yes: rest.includes("--yes"), ids, named: named.length > 0, confirm: tty ? confirm : undefined },
+			{ all: rest.includes("--all"), yes: rest.includes("--yes"), noImages: rest.includes("--no-images"), ids, named: named.length > 0, confirm: tty ? confirm : undefined },
 			(line) => console.log(line),
 		);
 	},
