@@ -9,6 +9,7 @@
       "postCopy": "npm install --prefer-offline --no-audit --no-fund --no-save"
     },
     "dind": { "adapter": "docker-dind", "environment": "dockerd" },
-    "daytona": { "adapter": "daytona", "environment": "dockerd" }
+    "daytona": { "adapter": "daytona", "environment": "dockerd" },
+    "lizard": { "adapter": "lizard", "environment": "lean" }
   }
 }
