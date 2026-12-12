@@ -10,6 +10,6 @@
     },
     "dind": { "adapter": "docker-dind", "environment": "dockerd" },
     "daytona": { "adapter": "daytona", "environment": "dockerd" },
-    "lizard": { "adapter": "lizard", "environment": "lean" }
+    "lizard": { "adapter": "lizard", "environment": "dockerd" }
   }
 }
