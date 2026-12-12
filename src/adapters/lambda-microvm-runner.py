@@ -221,6 +221,15 @@ class Api(Handler):
             code = tar.wait()
             errors.seek(0)
             message = errors.read().decode(errors="replace").strip()
+        # GNU tar re-checks, at the end, the inode of each directory holding a symlink with `..` (node_modules/.bin);
+        # a filesystem whose directory inodes change (Lizard's rootfs) fails that check, though every file was
+        # extracted and only the directory's mode and mtime were not set.
+        lines = message.splitlines()
+        renamed = "Directory renamed before its status could be extracted"
+        if code == 2 and any(line.endswith(renamed) for line in lines) and all(
+            line.endswith(renamed) or line == "tar: Exiting with failure status due to previous errors" for line in lines
+        ):
+            code = 0
         if code:
             return self.reply(500, f"tar -x exited with {code}: {message}\n")
         self.reply(204)
