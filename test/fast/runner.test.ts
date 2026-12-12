@@ -3,15 +3,18 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { RUNNER_SOURCE } from "../../src/adapters/lambda-microvm.ts";
 import { tempDir } from "../helpers/temp.ts";
 
-let runner: ChildProcess;
 let endpoint: string;
+const runners: ChildProcess[] = [];
 
-before(async () => {
+/** Starts a runner whose commands find `PATH`, and answers its endpoint once it is up. */
+async function startRunner(PATH = process.env.PATH) {
 	const port = async () => {
 		const server = createServer().listen(0, "127.0.0.1");
 		await once(server, "listening");
@@ -20,21 +23,29 @@ before(async () => {
 		return port;
 	};
 	const [api, hooks] = [await port(), await port()];
-	runner = spawn("python3", ["-I", RUNNER_SOURCE], {
-		env: { PATH: process.env.PATH, PI_SBX_RUNNER_PORT: String(api), PI_SBX_RUNNER_HOOKS_PORT: String(hooks) },
+	const started = spawn("python3", ["-I", RUNNER_SOURCE], {
+		env: { PATH, PI_SBX_RUNNER_PORT: String(api), PI_SBX_RUNNER_HOOKS_PORT: String(hooks) },
 		stdio: ["ignore", "inherit", "inherit"],
 		detached: true,
 	});
-	endpoint = `http://127.0.0.1:${api}`;
-	for (let i = 0; !(await fetch(`${endpoint}/health`).catch(() => undefined))?.ok; i++) {
+	runners.push(started);
+	const url = `http://127.0.0.1:${api}`;
+	for (let i = 0; !(await fetch(`${url}/health`).catch(() => undefined))?.ok; i++) {
 		assert.ok(i < 100, "the runner did not start");
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	}
+	return url;
+}
+
+before(async () => {
+	endpoint = await startRunner();
 });
 after(() => {
-	try {
-		process.kill(-runner.pid!, "SIGKILL");
-	} catch {}
+	for (const started of runners) {
+		try {
+			process.kill(-started.pid!, "SIGKILL");
+		} catch {}
+	}
 });
 
 /** Starts an exec and reads its frames (a type byte, a 4-byte big-endian length, the payload) one at a time. */
@@ -105,4 +116,30 @@ test("the kill route kills nothing for an unknown id", async () => {
 	assert.deepEqual(await next(), ["o", Buffer.from("done\n")]);
 	assert.deepEqual(await next(), ["x", Buffer.from("0")]);
 	assert.ok(JSON.parse(payload.toString()).pid);
+});
+
+/** A runner whose `tar` reads the archive, prints `stderr` and exits with `code`, like GNU tar on a failed extraction. */
+async function runnerWithTar(stderr: string, code: number) {
+	const bin = tempDir("runner-bin");
+	writeFileSync(join(bin, "tar"), `#!/bin/sh\ncat >/dev/null\nprintf '%b\\n' ${JSON.stringify(stderr)} >&2\nexit ${code}\n`, { mode: 0o755 });
+	return startRunner(`${bin}:${process.env.PATH}`);
+}
+
+const send = (url: string) =>
+	fetch(`${url}/send?path=${encodeURIComponent(tempDir("runner-send"))}`, { method: "POST", body: "archive" });
+
+test("send succeeds when tar fails only on directories whose inode changed during the extraction", async () => {
+	const url = await runnerWithTar(
+		"tar: a/node_modules/.bin: Directory renamed before its status could be extracted\ntar: a: Directory renamed before its status could be extracted\ntar: Exiting with failure status due to previous errors",
+		2,
+	);
+	const response = await send(url);
+	assert.equal(response.status, 204, await response.text());
+});
+
+test("send fails when tar fails on anything else, even alongside a renamed directory", async () => {
+	const url = await runnerWithTar("tar: a: Directory renamed before its status could be extracted\ntar: b: Cannot open: Permission denied", 2);
+	const response = await send(url);
+	assert.equal(response.status, 500);
+	assert.match(await response.text(), /Permission denied/);
 });
