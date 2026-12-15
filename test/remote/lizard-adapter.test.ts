@@ -116,6 +116,25 @@ if (!key || !projectId) {
 
 	sandboxAdapterConformance(target);
 
+	test("lizard: the chroot's root is a mount point, after create and after resume (bwrap needs it)", { timeout: 20 * 60_000 }, async () => {
+		const t = target();
+		try {
+			const env = BUILTIN_PYTHON_ENVIRONMENT;
+			const id = await t.adapter.create(await t.adapter.ensureImage(env, environmentKey(env, "lizard"), () => {}));
+			const rootMounts = async () => {
+				let out = "";
+				await t.adapter.exec(id, `awk '$5 == "/"' /proc/self/mountinfo | wc -l; mountpoint -q /proc && mountpoint -q /dev && echo ok`, { cwd: "/workspace", onData: (d) => (out += d) });
+				return out.replace(/ /g, "");
+			};
+			assert.equal(await rootMounts(), "1\nok\n");
+			await t.adapter.stop(id);
+			await t.adapter.resume(id);
+			assert.equal(await rootMounts(), "1\nok\n");
+		} finally {
+			await t.cleanup();
+		}
+	});
+
 	test("lizard: a silent command longer than the native exec's 600 s ends normally through the runner", { timeout: 20 * 60_000 }, async () => {
 		const t = target();
 		try {
