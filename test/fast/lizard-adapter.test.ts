@@ -118,6 +118,8 @@ test("create restores the snapshot in small with the adapter's metadata and a 1 
 	});
 	const commands = double.sandboxes.get(id)!.execs;
 	assert.deepEqual(commands, [START_RUNNER]);
+	// bwrap needs the chroot's root to be a mount point, bound before the mounts it must hold.
+	assert.match(START_RUNNER, /mountpoint -q \$R \|\| mount --bind \$R \$R\n(.*\n)*.*mount -t proc proc \$R\/proc/);
 	assert.match(START_RUNNER, /mount -t proc proc \$R\/proc/);
 	assert.match(START_RUNNER, /mount --rbind \/sys \$R\/sys/);
 	assert.match(START_RUNNER, /mount --rbind \/dev \$R\/dev/);

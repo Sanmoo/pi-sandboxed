@@ -1,6 +1,6 @@
 // The `lizard` Sandbox adapter (ADR-0014): Lizard takes no custom image, so the image is a snapshot of a `base` build
 // Sandbox that ran `docker build` and `docker export` of the Sandbox environment into ROOTFS. A Sandbox restores that
-// snapshot, mounts /proc, /sys and /dev into ROOTFS and starts the lambda-microvm Python runner (ADR-0009) chrooted
+// snapshot, binds ROOTFS on itself, mounts /proc, /sys and /dev into it and starts the lambda-microvm Python runner (ADR-0009) chrooted
 // there, through the native exec. Every exec, send and receive then goes to that runner through the port Lizard
 // publishes, which lets through only requests carrying the Sandbox's access token: the runner trusts what it lets
 // through. The native exec serves only short calls: it kills a command at 600 s.
@@ -89,9 +89,11 @@ os.execve(exe, ["python3", "${RUNNER_PATH}"], env)`;
 
 /**
  * Each create and each resume (a resume boots fresh: no mounts, no processes): mounts, DNS, and the runner, every file
- * descriptor redirected so the native exec does not wait for it.
+ * descriptor redirected so the native exec does not wait for it. ROOTFS is bound on itself first, so the chroot's root
+ * is a mount point (bwrap fails on one that is not) holding the mounts that follow.
  */
 export const START_RUNNER = `R=${ROOTFS}
+mountpoint -q $R || mount --bind $R $R
 mountpoint -q $R/proc || mount -t proc proc $R/proc
 mountpoint -q $R/sys || mount --rbind /sys $R/sys
 mountpoint -q $R/dev || mount --rbind /dev $R/dev
