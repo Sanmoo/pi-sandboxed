@@ -85,6 +85,18 @@ const alive = (pid: number) => {
 	}
 };
 
+test("the runner's servers bind without a DNS lookup, which may hang where DNS is slow", () => {
+	const script = `import importlib.util, socket, sys
+def lookup(*args):
+    raise AssertionError("DNS lookup")
+socket.getfqdn = socket.gethostbyaddr = lookup
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+runner.Server(("127.0.0.1", 0), runner.Hooks).server_close()`;
+	execFileSync("python3", ["-I", "-B", "-c", script, RUNNER_SOURCE], { stdio: ["ignore", "ignore", "pipe"] });
+});
+
 test("an exec of a silent command answers headers and a first frame with the exec id and pid before the command ends", async () => {
 	const started = Date.now();
 	const { response, next } = await exec("sleep 5");

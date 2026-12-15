@@ -21,6 +21,7 @@ import secrets
 import select
 import signal
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
@@ -267,10 +268,17 @@ class Hooks(Handler):
         self.reply(200)
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer's own looks the host up with getfqdn, for a server_name nothing reads: a slow DNS delays the start.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serve():
-    hooks = ThreadingHTTPServer(("0.0.0.0", HOOKS_PORT), Hooks)
+    hooks = Server(("0.0.0.0", HOOKS_PORT), Hooks)
     threading.Thread(target=hooks.serve_forever, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", PORT), Api).serve_forever()
+    Server(("0.0.0.0", PORT), Api).serve_forever()
 
 
 def main():

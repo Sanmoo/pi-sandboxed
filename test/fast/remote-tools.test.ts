@@ -200,7 +200,7 @@ test("the model sees the remote built-ins and allowlisted tools, not other exten
 
 test("bash names a binary missing from the Sandbox, and leaves other results unchanged", async () => {
 	await withSandbox(async (h) => {
-		for (const command of ["no-such-tool status", "cd /workspace && echo hi | no-such-tool status"]) {
+		for (const command of ["no-such-tool status", "cd / && echo hi | no-such-tool status"]) {
 			const missing = await h.callTool("bash", { command });
 			assert.equal(missing.isError, true);
 			assert.match(missing.text, /`no-such-tool` is not installed in the Sandbox/, command);

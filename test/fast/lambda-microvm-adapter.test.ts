@@ -395,6 +395,7 @@ test("list finds the adapter's MicroVMs through its images: suspended ones are s
 });
 
 test("the runner counts the seconds between its run or resume hook and its suspend hook, which the Cost estimate charges", async () => {
+	const started = performance.now();
 	const { adapter, id } = await sandbox();
 	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 	await pause(400);
@@ -404,5 +405,7 @@ test("the runner counts the seconds between its run or resume hook and its suspe
 	await pause(400);
 	// 2 GB snapshots: read on the run and the resume (2 × 2 × $100), written on the suspend (2 × $1000).
 	const seconds = (await adapter.costEstimate!(id))! - 2400;
-	assert.ok(seconds >= 0.8 && seconds < 1.4, `${seconds} s on, without the 0.8 s suspended`);
+	// The setup's time on counts too, and a loaded host stretches it: bound by the time elapsed, less the 0.8 s suspended.
+	const elapsed = (performance.now() - started) / 1000;
+	assert.ok(seconds >= 0.8 && seconds < elapsed - 0.8, `${seconds} s on of ${elapsed} s, without the 0.8 s suspended`);
 });
