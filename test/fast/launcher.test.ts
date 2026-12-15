@@ -24,7 +24,7 @@ function runPiSbx(args: string[], options: { config?: unknown; piExit?: number; 
 	const out = join(home, "pi-received.json");
 	writeFileSync(
 		join(binDir, "pi"),
-		`#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n${options.setupFailure ? `require("node:fs").writeFileSync(process.env.PI_SBX_FAILURE_FILE, ${JSON.stringify(options.setupFailure)});\n` : ""}process.exit(${options.piExit ?? 0});\n`,
+		`#!${process.execPath}\nprocess.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n${options.setupFailure ? `process.getBuiltinModule("node:fs").writeFileSync(process.env.PI_SBX_FAILURE_FILE, ${JSON.stringify(options.setupFailure)});\n` : ""}process.exit(${options.piExit ?? 0});\n`,
 	);
 	chmodSync(join(binDir, "pi"), 0o755);
 	if (options.docker !== undefined) {
@@ -163,8 +163,8 @@ test("pi-sbx runs from an installed package, under node_modules", () => {
 
 test("pi-sbx prune --all --yes removes only the stopped Sandboxes the extension created, of docker and docker-dind, without starting pi", () => {
 	// Fake docker: `ps` lists the labelled containers; every call is appended to calls.log.
-	const docker = `const fs = require("node:fs"), args = process.argv.slice(2);
-fs.appendFileSync(require("node:path").join(process.env.HOME, "calls.log"), JSON.stringify(args) + "\\n");
+	const docker = `const fs = process.getBuiltinModule("node:fs"), args = process.argv.slice(2);
+fs.appendFileSync(process.getBuiltinModule("node:path").join(process.env.HOME, "calls.log"), JSON.stringify(args) + "\\n");
 if (args[0] === "ps" && args.includes("label=pi-sandboxed.adapter=docker")) process.stdout.write("aaa running\\nbbb exited\\nccc created\\n");
 if (args[0] === "ps" && args.includes("label=pi-sandboxed.adapter=docker-dind")) process.stdout.write("ddd exited\\n");`;
 	const unconfirmed = runPiSbx(["prune", "--all"], { docker });
