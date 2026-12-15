@@ -94,7 +94,7 @@ spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 runner.Server(("127.0.0.1", 0), runner.Hooks).server_close()`;
-	execFileSync("python3", ["-I", "-c", script, RUNNER_SOURCE], { stdio: ["ignore", "ignore", "pipe"] });
+	execFileSync("python3", ["-I", "-B", "-c", script, RUNNER_SOURCE], { stdio: ["ignore", "ignore", "pipe"] });
 });
 
 test("an exec of a silent command answers headers and a first frame with the exec id and pid before the command ends", async () => {
