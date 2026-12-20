@@ -29,7 +29,12 @@ export interface Config {
 	 * Namespaces of host tools that codemode scripts in a Sandbox session may call, by namespace name; user config only
 	 * (ADR-0015). A call to a tool without `annotations.readOnlyHint` asks the user unless `writeApproval` is "never".
 	 */
-	hostNamespaces?: Record<string, { writeApproval?: "ask" | "never" }>;
+	hostNamespaces?: Record<string, HostNamespaceConfig>;
+}
+
+export interface HostNamespaceConfig {
+	/** "ask" (default): a tool without `annotations.readOnlyHint` asks the user first; "never": it runs without asking. */
+	writeApproval?: "ask" | "never";
 }
 
 export interface LizardConfig {

@@ -38,3 +38,16 @@ export function serialized<T>(ui: ExtensionUIContext, dialogs: () => Promise<T>)
 
 /** Who is asking, as the dialog names it. */
 export const requester = (ctx: ExtensionContext) => (parentSessionId(ctx) === undefined ? "The agent" : "A subagent");
+
+/** The options every approval dialog offers (some add their own between them). */
+export const APPROVE = "Approve";
+export const DECLINE = "Decline";
+
+/** `\xNN` up to 0xff, else `\uNNNN`. */
+export const escapeChar = (c: string) => {
+	const code = c.charCodeAt(0);
+	return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+};
+
+/** Escapes DEL, C1 (so ANSI sequences) and bidi controls, so nothing in a dialog hides text or passes for something else (ADR-0013). */
+export const escapeHidden = (text: string) => text.replace(/[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, escapeChar);

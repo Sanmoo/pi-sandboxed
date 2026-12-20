@@ -11,14 +11,12 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { approvalUi, requester, serialized } from "./approval.ts";
+import { APPROVE, approvalUi, DECLINE, requester, serialized } from "./approval.ts";
 import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
 import { quotedFromRoot, remote } from "./tools/remote.ts";
 
 const execFileP = promisify(execFile);
-const APPROVE = "Approve";
 const CHANGE = "Change path";
-const DECLINE = "Decline";
 
 /** Asks approve / change path / decline; resolves with the (possibly changed) path, or undefined if declined. */
 async function approve(ui: ExtensionUIContext, title: string, path: string, changeTitle: string) {

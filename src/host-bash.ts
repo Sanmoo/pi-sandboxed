@@ -2,23 +2,17 @@
 // runs only once the user approves that single call in the root session's UI (ADR-0002). Never auto-approved.
 import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { approvalUi, requester, serialized } from "./approval.ts";
+import { APPROVE, approvalUi, DECLINE, escapeChar, escapeHidden, requester, serialized } from "./approval.ts";
 import { WORKSPACE } from "./sandbox.ts";
 
-const APPROVE = "Approve";
 const EDIT = "Edit command";
-const DECLINE = "Decline";
 
 const ESCAPES: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 /**
  * The command as the dialog shows it: backslashes, control characters (C0, DEL, C1, so ANSI sequences too) and
  * bidi controls escaped, so nothing can hide part of the command or pass for something else.
  */
-const escapeCommand = (command: string) =>
-	command.replace(/[\\\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => {
-		const code = c.charCodeAt(0);
-		return ESCAPES[c] ?? (code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`);
-	});
+const escapeCommand = (command: string) => escapeHidden(command.replace(/[\\\x00-\x1f]/g, (c) => ESCAPES[c] ?? escapeChar(c)));
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 

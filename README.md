@@ -119,15 +119,15 @@ Like the transfer tools, `host_bash` refuses without an interactive session, app
 
 ## Codemode and host namespaces
 
-`codemode` is active in a Sandbox session. Its scripts reach the same tools the model does: the remote built-ins (`bash`, `read`, … run in the Sandbox), pi-sbx's own tools and the allowlisted tools of other extensions. Every other call a script makes is refused, including tools with `codemode` or `deferred` exposure that Pi otherwise lets scripts call while inactive, such as the tools of MCP servers running on your computer. `tool_search` stays inactive.
+`codemode` is active in a Sandbox session. Its scripts reach the same tools the model does: the remote built-ins (`bash`, `read`, … run in the Sandbox), pi-sbx's own tools and the allowlisted tools of other extensions. Every other tool call is refused, whether a script or the model makes it, including tools with `codemode` or `deferred` exposure that Pi otherwise lets scripts call while inactive, such as the tools of MCP servers running on your computer. `tool_search` stays inactive.
 
-To let scripts reach a namespace of host tools you trust (e.g. an extension over your own notes), list it under `hostNamespaces` in your `~/.config/pi-sbx/config.json`, by namespace name:
+To let scripts reach a namespace of host tools you trust (e.g. an extension over your own notes), list it under `hostNamespaces` in your `~/.config/pi-sbx/config.json`, by namespace name. An MCP server's namespace is `mcp__<server>`: its aliases, such as the bare server name, do not count.
 
 ```json
 {
   "hostNamespaces": {
     "second_brain": {},
-    "jira": { "writeApproval": "never" }
+    "mcp__jira": { "writeApproval": "never" }
   }
 }
 ```

@@ -36,8 +36,7 @@ export const ALLOWLIST = [
 ];
 
 /** The names of the tools a sandbox-mode session may run: remote built-ins, our own tools and the allowlist. */
-export function allowedTools(pi: ExtensionAPI) {
-	const all = pi.getAllTools();
+export function allowedTools(all: ReturnType<ExtensionAPI["getAllTools"]>) {
 	// Our tools share the source of the bash override registered by this extension.
 	const ownSource = all.find((t) => t.name === "bash")?.sourceInfo.path;
 	return new Set([...REMOTE_BUILTINS, ...ALLOWLIST, ...all.filter((t) => t.sourceInfo.path === ownSource).map((t) => t.name)]);
@@ -45,7 +44,7 @@ export function allowedTools(pi: ExtensionAPI) {
 
 export function applyActiveTools(pi: ExtensionAPI, ctx: ExtensionContext) {
 	const all = pi.getAllTools();
-	const allowed = allowedTools(pi);
+	const allowed = allowedTools(all);
 	// A subagent child already has its agent type's tool list; only narrow it, never widen (e.g. Explore has no write).
 	const candidates = ctx.sessionManager.getHeader()?.parentSession ? pi.getActiveTools() : all.map((t) => t.name);
 	pi.setActiveTools(candidates.filter((name) => allowed.has(name)));

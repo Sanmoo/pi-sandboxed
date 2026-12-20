@@ -15,3 +15,5 @@ Pi runs a script's calls through the `tool_call` handlers, where a handler can b
 - The `readOnlyHint` is the tool's own claim, not verified: a listed namespace whose tools lie about it writes without asking. Listing a namespace is trusting its extension.
 - The refusal covers every call, not only scripts', so a tool another extension activates outside the allowlist is refused too.
 - Tools of a listed namespace with `direct` exposure stay inactive (the model does not see them), so scripts cannot reach them either: only `codemode` and `deferred` tools are reachable this way.
+- A namespace is identified only by the name its extension or MCP server declares. A project the user trusts in Pi can register a namespace under a listed name (an extension of the project, or a `.pi/mcp.json` entry that replaces the user's server of that name) and so reach the host through the user's listing. Such a project already runs code on the host, so the list does not guard against it.
+- A script's `models` channel is not a tool: it does not go through `tool_call`, and this guard does not cover it.

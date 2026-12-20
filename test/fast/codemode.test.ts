@@ -29,6 +29,8 @@ function hostTools(ran: string[]) {
 		tool("notes_read", { exposure: "codemode", namespace: notes, annotations: { readOnlyHint: true } });
 		tool("notes_write", { exposure: "codemode", namespace: notes });
 		tool("host_secret", { exposure: "codemode" });
+		// Named like an Object.prototype key, so a plain lookup in `hostNamespaces` would find something.
+		tool("proto_read", { exposure: "codemode", namespace: { name: "constructor" }, annotations: { readOnlyHint: true } });
 		tool("mcp__srv__query", { exposure: "deferred", namespace: { name: "mcp__srv" } });
 		tool("fetch_content", {});
 	};
@@ -64,7 +66,7 @@ async function withCodemode(body: (h: Seam1, ran: string[], adapter: TempDirAdap
 }
 
 const script = (h: Seam1, code: string) => h.callTool("codemode", { code });
-const listed = { hostNamespaces: { notes: {} } };
+const notesListed = { hostNamespaces: { notes: {} } };
 
 test("codemode is active in sandbox mode", async () => {
 	await withCodemode(async (h) => {
@@ -82,7 +84,7 @@ test("a script cannot call another extension's codemode tool, and can call a lis
 			assert.match(allowed.text, /Script completed[\s\S]*notes_read ran with x/, allowed.text);
 			assert.deepEqual(ran, ["notes_read"]);
 		},
-		{ userConfig: listed },
+		{ userConfig: notesListed },
 	);
 });
 
@@ -107,6 +109,17 @@ test("a script cannot reach a host MCP tool, fetch_content, or an unlisted names
 		assert.deepEqual(ran, []);
 		assert.deepEqual(h.ui.prompts, []);
 	});
+});
+
+test("a namespace named like an Object.prototype key is not listed by an empty hostNamespaces", async () => {
+	await withCodemode(
+		async (h, ran) => {
+			const r = await script(h, `return await tools.proto_read({ text: "x" })`);
+			assert.match(r.text, /Script failed[\s\S]*not reachable in a Sandbox session/, r.text);
+			assert.deepEqual(ran, []);
+		},
+		{ userConfig: { hostNamespaces: {} } },
+	);
 });
 
 test("a listed namespace's write tool asks the user, showing its name and arguments", async () => {
@@ -141,6 +154,20 @@ test("a namespace set to never ask runs its write tools without a dialog", async
 	);
 });
 
+test("an unknown writeApproval warns and still asks", async () => {
+	await withCodemode(
+		async (h, ran) => {
+			h.ui.answers.push("Decline");
+			const r = await script(h, `return await tools.notes_write({ text: "x" })`);
+			assert.match(r.text, /Script failed[\s\S]*declined/, r.text);
+			assert.deepEqual(ran, []);
+			const warnings = h.ui.notifications.filter((n) => n.type === "warning").map((n) => n.message);
+			assert.ok(warnings.some((w) => /writeApproval.*"Never"/.test(w)), warnings.join("\n"));
+		},
+		{ userConfig: { hostNamespaces: { notes: { writeApproval: "Never" } } } },
+	);
+});
+
 test("without a user to approve, a write is refused and a read-only tool still runs", async () => {
 	await withCodemode(
 		async (h, ran) => {
@@ -150,7 +177,7 @@ test("without a user to approve, a write is refused and a read-only tool still r
 			assert.match(read.text, /Script completed/, read.text);
 			assert.deepEqual(ran, ["notes_read"]);
 		},
-		{ userConfig: listed, ui: false },
+		{ userConfig: notesListed, ui: false },
 	);
 });
 
@@ -163,6 +190,6 @@ test("a hostNamespaces entry in the project config is ignored with a warning", a
 			assert.match(r.text, /Script failed/, r.text);
 			assert.deepEqual(ran, []);
 		},
-		{ files: { ".pi-sbx/config.json": JSON.stringify({ ...listed, profiles: { p: { adapter: "double" } } }) } },
+		{ files: { ".pi-sbx/config.json": JSON.stringify({ ...notesListed, profiles: { p: { adapter: "double" } } }) } },
 	);
 });

@@ -59,3 +59,7 @@ _Avoid_: stale, dangling, leftover
 **Host command**:
 A shell command the agent asks to run on the host, outside the Sandbox; it runs only after the user approves that single call.
 _Avoid_: escape hatch, sudo
+
+**Host namespace**:
+A namespace of host tools (an extension's or an MCP server's, by its namespace name) that the user lists in `hostNamespaces` of their own config, so that a Sandbox session may call its tools; they run on the host, and those not declared read-only ask the user first unless set not to (ADR-0015).
+_Avoid_: trusted namespace, host MCP
