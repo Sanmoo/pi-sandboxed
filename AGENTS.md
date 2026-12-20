@@ -14,6 +14,10 @@ Default label vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Grilling sessions
+
+Before the first round of a grilling session, read `docs/agents/grilling.md`: how deep the plan goes and the adversarial review that precedes publication.
+
 ## Integration through pull requests
 
 A ruleset protects `main`, so every implementation task finishes with a pull request. This replaces the global default of fast-forwarding the task branch into the local checkout:
