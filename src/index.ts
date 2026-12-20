@@ -17,6 +17,7 @@ import { sandboxGrepTool } from "./tools/grep.ts";
 import { registerTransfer } from "./transfer.ts";
 import { registerRootUi } from "./approval.ts";
 import { registerHostBash } from "./host-bash.ts";
+import { guardToolCalls } from "./host-namespaces.ts";
 
 /** Builds the extension over a set of Sandbox adapters, keyed by name (`--adapter`, a profile's `adapter`). */
 export function createExtension(adapters: Record<string, SandboxAdapter>) {
@@ -45,6 +46,7 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 		registerRootUi(pi);
 		registerTransfer(pi, sandbox);
 		registerHostBash(pi);
+		guardToolCalls(pi);
 		pi.on("session_start", (_event, ctx) => {
 			applyActiveTools(pi, ctx);
 			return sandbox.start(ctx);

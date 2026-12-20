@@ -177,6 +177,7 @@ test("the model sees the remote built-ins and allowlisted tools, not other exten
 			assert.deepEqual(h.session.getActiveToolNames().sort(), [
 				"TaskCreate",
 				"bash",
+				"codemode",
 				"edit",
 				"find",
 				"grep",

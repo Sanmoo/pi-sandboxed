@@ -25,6 +25,11 @@ export interface Config {
 	lambdaMicrovm?: LambdaMicrovmConfig;
 	/** Where the lizard adapter creates its Sandboxes and snapshots; user config only. The API key comes from `LIZARD_API_KEY` or the key file (`lizardKeyFile`). */
 	lizard?: LizardConfig;
+	/**
+	 * Namespaces of host tools that codemode scripts in a Sandbox session may call, by namespace name; user config only
+	 * (ADR-0015). A call to a tool without `annotations.readOnlyHint` asks the user unless `writeApproval` is "never".
+	 */
+	hostNamespaces?: Record<string, { writeApproval?: "ask" | "never" }>;
 }
 
 export interface LizardConfig {
