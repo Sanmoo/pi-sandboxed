@@ -6,10 +6,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 export const REMOTE_BUILTINS = ["bash", "read", "write", "edit", "ls", "find", "grep"];
 
 /**
- * Tools of other extensions that stay active. `codemode` and `tool_search` are deliberately absent: codemode
- * scripts can call inactive (e.g. MCP) tools, which would bypass this list.
+ * Tools of other extensions that stay active. `tool_search` is deliberately absent: it activates tools outside this
+ * list. `codemode` scripts can call `codemode`/`deferred` tools whether active or not, so the calls they make outside
+ * this list are refused (`guardToolCalls`), except to the namespaces the user lists (ADR-0015).
  */
 export const ALLOWLIST = [
+	"codemode",
 	// pi-web-access: web search, reading stored search results, source checking. Not `fetch_content`: it reads host
 	// files (local video), reaches the host's localhost/LAN, uses host auth profiles and clones repos onto host disk;
 	// the agent fetches pages with curl inside the Sandbox instead.
@@ -33,15 +35,16 @@ export const ALLOWLIST = [
 	"notify_parent",
 ];
 
-export function applyActiveTools(pi: ExtensionAPI, ctx: ExtensionContext) {
-	const all = pi.getAllTools();
+/** The names of the tools a sandbox-mode session may run: remote built-ins, our own tools and the allowlist. */
+export function allowedTools(all: ReturnType<ExtensionAPI["getAllTools"]>) {
 	// Our tools share the source of the bash override registered by this extension.
 	const ownSource = all.find((t) => t.name === "bash")?.sourceInfo.path;
-	const allowed = new Set([
-		...REMOTE_BUILTINS,
-		...ALLOWLIST,
-		...all.filter((t) => t.sourceInfo.path === ownSource).map((t) => t.name),
-	]);
+	return new Set([...REMOTE_BUILTINS, ...ALLOWLIST, ...all.filter((t) => t.sourceInfo.path === ownSource).map((t) => t.name)]);
+}
+
+export function applyActiveTools(pi: ExtensionAPI, ctx: ExtensionContext) {
+	const all = pi.getAllTools();
+	const allowed = allowedTools(all);
 	// A subagent child already has its agent type's tool list; only narrow it, never widen (e.g. Explore has no write).
 	const candidates = ctx.sessionManager.getHeader()?.parentSession ? pi.getActiveTools() : all.map((t) => t.name);
 	pi.setActiveTools(candidates.filter((name) => allowed.has(name)));
