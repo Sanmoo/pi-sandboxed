@@ -76,6 +76,8 @@ def image_user(spec):
         groups = os.getgrouplist(entry.pw_name, gid) if entry else []
     if uid == 0 and gid == 0:
         return {}, None
+    if sys.version_info < (3, 9):
+        sys.exit(f"pi-sbx: USER {spec}: switching users needs python3 3.9 or newer in the image")
     return {"user": uid, "group": gid, "extra_groups": groups}, (entry and entry.pw_dir) or "/"
 
 
