@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { Readable } from "node:stream";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "../adapter.ts";
-import { type SandboxConnection, SandboxUnreachableError } from "../sandbox.ts";
+import { type SandboxAccess, SandboxUnreachableError } from "../sandbox.ts";
 import { quote } from "../shell.ts";
 
 
@@ -25,7 +25,7 @@ export interface Remote {
 	settle<T>(execution: Promise<T>): Promise<T>;
 }
 
-export function remote(sandbox: SandboxConnection, ctx: ExtensionContext, signal?: AbortSignal): Remote {
+export function remote(sandbox: SandboxAccess, ctx: ExtensionContext, signal?: AbortSignal): Remote {
 	let unreachable: SandboxUnreachableError | undefined;
 	const through = async <T>(operation: (adapter: SandboxAdapter, id: string) => Promise<T>) => {
 		try {

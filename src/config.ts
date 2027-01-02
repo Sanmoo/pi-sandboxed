@@ -30,6 +30,8 @@ export interface Config {
 	 * (ADR-0015). A call to a tool without `annotations.readOnlyHint` asks the user unless `writeApproval` is "never".
 	 */
 	hostNamespaces?: Record<string, HostNamespaceConfig>;
+	/** Gives ordinary sessions `sandbox_subagent` (default false); user config only (ADR-0016). */
+	subagentSandboxes?: boolean;
 }
 
 export interface HostNamespaceConfig {

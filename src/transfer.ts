@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { APPROVE, approvalUi, DECLINE, requester, serialized } from "./approval.ts";
-import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { type SandboxAccess, WORKSPACE } from "./sandbox.ts";
 import { quotedFromRoot, remote } from "./tools/remote.ts";
 
 const execFileP = promisify(execFile);
@@ -26,13 +26,14 @@ async function approve(ui: ExtensionUIContext, title: string, path: string, chan
 	return undefined;
 }
 
-const hostPath = (ctx: ExtensionContext, path: string) =>
+/** `path` on the host: `~` expanded, relative to the session's directory. */
+export const hostPath = (ctx: ExtensionContext, path: string) =>
 	resolve(ctx.cwd, path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
 const sandboxPath = (path: string) => posix.resolve(WORKSPACE, path);
 const exists = (path: string) => lstat(path).then(() => true, () => false);
 
 /** Copies the host file or directory `source` into the Sandbox directory `destination`; returns its Sandbox path. */
-async function upload(sandbox: SandboxConnection, ctx: ExtensionContext, source: string, destination: string, signal?: AbortSignal) {
+async function upload(sandbox: SandboxAccess, ctx: ExtensionContext, source: string, destination: string, signal?: AbortSignal) {
 	const name = basename(source);
 	if (!name) throw new Error(`Refusing to upload ${source}`);
 	await access(source, constants.R_OK);
@@ -48,7 +49,7 @@ async function upload(sandbox: SandboxConnection, ctx: ExtensionContext, source:
 }
 
 /** Fails unless `source` exists in the Sandbox. */
-async function requireInSandbox(sandbox: SandboxConnection, ctx: ExtensionContext, source: string, signal?: AbortSignal) {
+async function requireInSandbox(sandbox: SandboxAccess, ctx: ExtensionContext, source: string, signal?: AbortSignal) {
 	const { exitCode } = await remote(sandbox, ctx, signal).run(`test -e ${quotedFromRoot(source)} || test -L ${quotedFromRoot(source)}`);
 	if (exitCode !== 0) throw new Error(`${source} does not exist in the Sandbox`);
 }
@@ -58,7 +59,7 @@ async function requireInSandbox(sandbox: SandboxConnection, ctx: ExtensionContex
  * untrusted: the archive is checked and extracted into a private staging dir, links and special files are dropped
  * and modes masked before anything reaches `target`. Returns the dropped paths.
  */
-async function download(sandbox: SandboxConnection, ctx: ExtensionContext, source: string, target: string, signal?: AbortSignal) {
+async function download(sandbox: SandboxAccess, ctx: ExtensionContext, source: string, target: string, signal?: AbortSignal) {
 	const name = posix.basename(source);
 	if (!name) throw new Error(`Refusing to download ${source}`);
 	const staging = await mkdtemp(join(tmpdir(), "pi-sbx-download-"));
@@ -121,7 +122,7 @@ function noApprover(what: string, command: string) {
 	);
 }
 
-export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxConnection) {
+export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxAccess) {
 	pi.registerTool({
 		name: "request_upload",
 		label: "Request upload",

@@ -9,13 +9,13 @@ import {
 	truncateHead,
 	truncateLine,
 } from "@earendil-works/pi-coding-agent";
-import { type SandboxConnection, WORKSPACE } from "../sandbox.ts";
+import { type SandboxAccess, WORKSPACE } from "../sandbox.ts";
 import { quote } from "../shell.ts";
 import { quotedFromRoot, remote } from "./remote.ts";
 
 const DEFAULT_LIMIT = 100;
 
-export function sandboxGrepTool(sandbox: SandboxConnection) {
+export function sandboxGrepTool(sandbox: SandboxAccess) {
 	const builtin = createGrepToolDefinition(WORKSPACE);
 	return {
 		...builtin,

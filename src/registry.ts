@@ -22,6 +22,22 @@ export interface RegistryEntry {
 	uncommitted?: boolean;
 	/** The `pi` holding the Sandbox (Idle stop included); absent once it shut down. */
 	pid?: number;
+	/** Set for a Sandboxed subagent's Sandbox (ADR-0016), which no session record names. */
+	agent?: RegistryAgent;
+}
+
+export interface RegistryAgent {
+	/** The agent that opened the Sandbox, then the ones that continued it. */
+	ids: string[];
+	description: string;
+	branch: string;
+	/** Where the branch started. */
+	commit: string;
+	profile?: string;
+	/** The first opening has not finished. */
+	opening?: boolean;
+	/** It was to be destroyed and could not be. */
+	discard?: boolean;
 }
 
 const dir = () => join(configDir(), "sandboxes");

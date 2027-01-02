@@ -16,8 +16,11 @@ export interface Classification {
 /** The class of Sandbox `info` of adapter `adapter`, from its registry entry (undefined: none). */
 export function classify(adapter: string, info: SandboxInfo, entry: RegistryEntry | undefined): Classification {
 	if (entry && pidAlive(entry.pid)) {
-		return { class: "in use", holder: `session ${entry.sessions.at(-1)?.id ?? "?"} (pi PID ${entry.pid})` };
+		const who = entry.agent ? `agent "${entry.agent.description}"` : `session ${entry.sessions.at(-1)?.id ?? "?"}`;
+		return { class: "in use", holder: `${who} (pi PID ${entry.pid})` };
 	}
+	// A Sandboxed subagent's Sandbox is kept for another one, even one a crash left running.
+	if (entry?.agent) return { class: entry.agent.opening || entry.agent.discard ? "Orphaned" : "Resumable" };
 	if (info.state === "running") return { class: "in use", holder: "running" };
 	if (!entry) return { class: "unknown owner" };
 	const reattached = entry.sessions.some((s) => {
@@ -219,6 +222,7 @@ export function describe(c: Candidate & { state?: string; worktree?: string }): 
 		c.state,
 		c.class,
 		c.worktree && `worktree ${c.worktree}`,
+		e?.agent && `agent "${e.agent.description}" · branch ${e.agent.branch}`,
 		e?.sessions.length ? `session ${e.sessions.map((s) => s.id).join(", ")}` : undefined,
 		e ? `last use ${new Date(e.lastUse).toLocaleString()}` : undefined,
 		c.cost === undefined ? undefined : formatCost(c.cost),

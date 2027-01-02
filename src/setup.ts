@@ -40,6 +40,14 @@ function sharedBuild(id: string, rebuild: boolean, log: (line: string) => void, 
 	return image;
 }
 
+/** Lets a caller that may give up on an open act between its steps; a throw leaves no Sandbox. */
+export interface OpenHooks {
+	/** After the image is ready. */
+	beforeCreate?(): void;
+	/** As soon as the Sandbox exists, before anything enters it. */
+	created?(id: string): void;
+}
+
 /**
  * Builds (if needed) the image of the profile's Sandbox environment, creates a Sandbox from it, checks the
  * Contract and copies `checkout` into it; a Sandbox failing the check or the copy is destroyed.
@@ -49,6 +57,7 @@ export async function openSandbox(
 	{ adapter, environment, source, idleStopMinutes, image: settings, size }: ResolvedProfile,
 	log: SetupLog,
 	checkout?: CheckoutSource,
+	hooks?: OpenHooks,
 ): Promise<OpenedSandbox> {
 	const started = performance.now();
 	if (source === "user") log(`pi-sbx · environment: the profile names no project environment; using your default environment ${environment.dir}`, "warning");
@@ -58,7 +67,14 @@ export async function openSandbox(
 	const image = await step(log, "image", (stepLog) =>
 		sharedBuild(`${adapter.name}\0${key}`, rebuild, stepLog, () => adapter.ensureImage(environment, key, stepLog, { rebuild, image: settings })),
 	);
+	hooks?.beforeCreate?.();
 	const id = await step(log, "sandbox", () => adapter.create(image, idleStopMinutes, size), (id) => `created ${id}`);
+	try {
+		hooks?.created?.(id);
+	} catch (error) {
+		await adapter.destroy(id).catch(() => {});
+		throw error;
+	}
 	const optionalClis = await step(
 		log,
 		"contract",
