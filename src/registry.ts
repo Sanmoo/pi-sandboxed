@@ -34,6 +34,8 @@ export interface RegistryAgent {
 	/** Where the branch started. */
 	commit: string;
 	profile?: string;
+	/** From the Contract check at creation, so `continue` needs no new check. */
+	optionalClis?: string[];
 	/** The first opening has not finished. */
 	opening?: boolean;
 	/** It was to be destroyed and could not be. */

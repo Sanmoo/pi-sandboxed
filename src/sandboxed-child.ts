@@ -25,6 +25,8 @@ export interface AgentLink {
 	/** The orchestrator's directory. */
 	readonly hostCwd: string;
 	readonly branch: string;
+	/** It takes over a Sandbox another agent started (`continue`). */
+	readonly continued: boolean;
 	/** The other branches it received. */
 	readonly refs: string[];
 	/** The host files it received, at the same absolute paths. */
@@ -157,7 +159,9 @@ function setUp(pi: ExtensionAPI, ctx: ExtensionContext, anchor: string) {
 function agentContext(agent: AgentLink | undefined): string[] {
 	if (!agent) return [];
 	return [
-		`You work on branch ${agent.branch}, already checked out in ${WORKSPACE} and yours alone: you need no git worktree of your own.`,
+		agent.continued
+			? `You are taking over work another agent started, on branch ${agent.branch} in ${WORKSPACE}, yours alone now: look at \`git status\` before anything else.`
+			: `You work on branch ${agent.branch}, already checked out in ${WORKSPACE} and yours alone: you need no git worktree of your own.`,
 		agent.refs.length ? `Other branches you received, as local branches: ${agent.refs.join(", ")}.` : "",
 		"The working directory your prompt shows is on the user's machine: it does not exist in the Sandbox and says nothing about whether there is a git repository.",
 		"`~` in the Sandbox is a different folder from the user's: a path written with `~` does not name a file of theirs.",
