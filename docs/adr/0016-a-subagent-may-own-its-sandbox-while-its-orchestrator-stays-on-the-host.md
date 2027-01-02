@@ -6,6 +6,8 @@ The agent's model loop stays in the Pi process; its commands and files are in th
 
 No tool of a Sandboxed subagent may run on the host, and pi-subagents' defaults would let one: a child without this extension, or with another extension's `bash` winning the name, has the host's tools, and a provider that returns nothing leaves the child in the parent's directory. So a launch is refused unless this extension is installed in the user's settings (which children load); a child that bound its extensions without it is stopped before its first turn; a child with a replaced built-in has every call blocked and is stopped; and a launch that cannot get its Sandbox fails the agent instead of returning no workspace.
 
+Files outside git travel two ways, neither asking for approval. The launch's `files` are the Orchestrator session's choice, which already runs on the host: they are copied at launch, links followed, and sent to the same absolute paths. What the agent leaves in `/outbox`, its Outbox, is copied after each turn into `$XDG_CACHE_HOME/pi-sbx/outbox/<agent id>/`, which then matches it. This is an exception to ADR-0002's approval of transfers: only that Sandbox writes to the folder, nothing in it runs, and it gets the defenses of an approved download (the archive is checked and extracted apart, links and special files are dropped, modes are masked) before it replaces the host's copy. A fetch that fails, or that cannot be told to be needed, counts as a failed sync: the Sandbox is kept.
+
 ## Considered Options
 
 - **One big Sandbox for the whole session:** works today, but limits everyone to one machine's size and takes the orchestrator with it.

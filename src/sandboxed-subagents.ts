@@ -2,12 +2,14 @@
 // that works in a Sandbox of its own, opened from a branch of a host repository. The agent's model loop stays in this
 // process; pi-subagents asks this provider for its directory (an anchor) when it starts, which is when the Sandbox opens.
 import { execFile, execFileSync } from "node:child_process";
+import { createReadStream, rmSync } from "node:fs";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Workspace, WorkspaceDisposeOutcome, WorkspaceDisposeResult, WorkspaceProvider, WorkspacePrepareContext } from "@gotgenes/pi-subagents";
 import { type Static, Type } from "typebox";
 import type { SandboxAdapter } from "./adapter.ts";
-import { createAnchor, isAnchored, removeAnchor, removeDeadAnchors } from "./anchor.ts";
+import { OUTBOX, outboxDir, outboxReport, packFiles, printable, resolveFiles, syncOutbox } from "./agent-files.ts";
+import { createAnchor, isAnchored, removeAnchor, removeDeadLeftovers } from "./anchor.ts";
 import { registerRootUi, serialized } from "./approval.ts";
 import { type CheckoutSource, checkoutSource, NO_HOOKS } from "./checkout.ts";
 import { readConfig } from "./config.ts";
@@ -17,7 +19,7 @@ import { type ResolvedProfile, resolveProfile } from "./profile.ts";
 import { deleteEntry, type RegistryEntry, updateEntry } from "./registry.ts";
 import { parentSessionId, SandboxConnection } from "./sandbox.ts";
 import { type AgentLink, agentLinks, confirmedChildren } from "./sandboxed-child.ts";
-import { openSandbox, type SetupLog } from "./setup.ts";
+import { openSandbox, type SetupLog, step } from "./setup.ts";
 import { type Leftover, type SyncResult, syncCommits } from "./sync.ts";
 import { hostPath } from "./transfer.ts";
 
@@ -40,7 +42,15 @@ interface Request {
 	refs: Record<string, string>;
 	profile: ResolvedProfile;
 	checkout: CheckoutSource;
+	/** The host paths of `files`, and the copy of them to send. */
+	files: string[];
+	pack: { dir: string; archive: string };
 }
+
+/** What the last sync of an Orchestrator session's agent found: its commits' and, when it failed, why the Outbox's did. */
+type AgentSync = SyncResult & { outbox?: string };
+
+const dropPack = ({ pack }: Request) => rmSync(pack.dir, { recursive: true, force: true });
 
 const run = promisify(execFile);
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -51,7 +61,7 @@ const LAST_SYNC_MS = 60_000;
 const LEFT: Record<Leftover, string> = { uncommitted: "uncommitted changes", detached: "commits outside a branch", stash: "a stash" };
 
 /** Whether destroying the Sandbox would lose nothing; what a sync could not find out counts as something to lose. */
-const nothingLeft = (sync: SyncResult) => sync.ok && sync.leftovers?.length === 0;
+const nothingLeft = (sync: AgentSync) => sync.ok && sync.leftovers?.length === 0 && sync.outbox === undefined;
 
 const STOPPED = "the agent was stopped";
 
@@ -94,7 +104,9 @@ class SandboxedAgent implements AgentLink {
 	private ending?: Promise<void>;
 	private discarding?: Promise<void>;
 	/** What the last turn's sync found. */
-	private turn?: SyncResult;
+	private turn?: AgentSync;
+	/** The state of `/outbox` the host's folder holds. */
+	private brought?: string;
 	/** The syncs, one at a time: a turn's and the last one use the same files in the Sandbox. */
 	private syncs: Promise<unknown> = Promise.resolve();
 	private readonly deadline = new AbortController();
@@ -139,6 +151,10 @@ class SandboxedAgent implements AgentLink {
 		return Object.keys(this.request.refs).filter((ref) => ref !== this.request.branch);
 	}
 
+	get files() {
+		return this.request.files;
+	}
+
 	get adapterName() {
 		return this.request.profile.adapterName;
 	}
@@ -170,9 +186,17 @@ class SandboxedAgent implements AgentLink {
 		await this.sync((result) => (this.turn = result));
 	}
 
-	private sync(done: (result: SyncResult) => void = () => {}): Promise<SyncResult> {
+	private sync(done: (result: AgentSync) => void = () => {}): Promise<AgentSync> {
 		const next = this.syncs.then(async () => {
-			const result = await syncCommits(this.held!, this.ctx, { repo: this.request.repo, prefix: this.id, signal: this.deadline.signal });
+			const result: AgentSync = await syncCommits(this.held!, this.ctx, { repo: this.request.repo, prefix: this.id, signal: this.deadline.signal });
+			try {
+				this.brought = await syncOutbox(this.held!, this.ctx, this.id, this.brought, this.deadline.signal);
+			} catch (error) {
+				// The host's folder may be half written.
+				this.brought = undefined;
+				result.outbox = message(error).slice(0, 500);
+				this.log(`pi-sbx · outbox: could not bring it to the host: ${result.outbox}`, "warning");
+			}
 			if (result.uncommitted !== undefined) this.writeEntry((entry) => (entry.uncommitted = result.uncommitted));
 			done(result);
 			return result;
@@ -217,6 +241,15 @@ class SandboxedAgent implements AgentLink {
 				beforeCreate: () => {
 					this.checkWanted();
 					this.creating = true;
+				},
+				copied: async (id) => {
+					this.checkWanted();
+					await step(log, "files", async () => {
+						const archive = createReadStream(this.request.pack.archive).on("error", () => {});
+						await profile.adapter.send(id, archive, "/").finally(() => archive.destroy());
+						return "sent";
+					});
+					dropPack(this.request);
 				},
 				created: (id) => {
 					this.sandboxId = id;
@@ -273,9 +306,12 @@ class SandboxedAgent implements AgentLink {
 			}).trim();
 			lines.push(refs ? `Commits on the host, in ${this.request.repo}:\n${refs}` : `No new commit reached the host (${prefix} is empty).`);
 			if (why) lines.push("These refs may still advance.");
+			const files = outboxReport(this.id);
+			if (files) lines.push(files);
 			const reasons = [
 				why,
 				this.turn && !this.turn.ok ? "the last sync failed" : undefined,
+				this.turn?.outbox !== undefined ? `the Outbox could not be brought to the host (${printable(this.turn.outbox)})` : undefined,
 				...(this.turn?.leftovers ?? []).map((left) => LEFT[left]),
 			].filter(Boolean);
 			const sandbox = `${this.adapterName} ${this.sandboxId}`;
@@ -313,14 +349,14 @@ class SandboxedAgent implements AgentLink {
 		const timer = setTimeout(() => this.deadline.abort(), LAST_SYNC_MS);
 		// A sync that cannot even run leaves the Sandbox to be stopped and kept, like a failed one.
 		const last = await this.sync()
-			.catch((): SyncResult => ({ ok: false, moved: [] }))
+			.catch((): AgentSync => ({ ok: false, moved: [] }))
 			.finally(() => clearTimeout(timer));
 		if (this.deadline.signal.aborted) this.log(`pi-sbx · the last sync did not finish in ${LAST_SYNC_MS / 1000}s`, "warning");
 		const clean = !this.turn || nothingLeft(this.turn);
 		if (!why && clean) {
 			if (nothingLeft(last)) return this.discard();
 			// The agent's result said it would be deleted.
-			this.log(`pi-sbx · the agent's Sandbox is kept: the last sync ${last.ok ? "found something to save" : "failed"}`, "warning");
+			this.log(`pi-sbx · the agent's Sandbox is kept: the last sync ${last.ok && last.outbox === undefined ? "found something to save" : "failed"}`, "warning");
 		}
 		await this.held.stop(this.ctx, (line) => this.log(line, "warning"));
 		this.removeAnchor();
@@ -329,6 +365,7 @@ class SandboxedAgent implements AgentLink {
 	/** Destroys what this launch created. */
 	private discard(): Promise<void> {
 		return (this.discarding ??= (async () => {
+			this.dropFiles();
 			await this.held?.stop(this.ctx, (line) => this.log(line, "warning"));
 			const { adapter, adapterName } = this.request.profile;
 			const id = this.sandboxId;
@@ -350,6 +387,11 @@ class SandboxedAgent implements AgentLink {
 			}
 			this.removeAnchor();
 		})());
+	}
+
+	/** The copy of `files`, no longer to be sent. */
+	dropFiles() {
+		dropPack(this.request);
 	}
 
 	private removeAnchor() {
@@ -382,6 +424,11 @@ const parameters = Type.Object({
 	subagent_type: Type.Optional(Type.String({ description: "Agent type, as in `subagent` (default general-purpose)" })),
 	model: Type.Optional(Type.String({ description: "Model, as in `subagent`" })),
 	thinking: Type.Optional(Type.String({ description: "Thinking level, as in `subagent`" })),
+	files: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "Files and directories of the user's machine to copy to the same absolute paths in the Sandbox, for what is not in git",
+		}),
+	),
 });
 
 type Params = Static<typeof parameters>;
@@ -409,6 +456,7 @@ async function prepareRequest(ctx: ExtensionContext, params: Params, adapters: R
 		if (!sha) throw new Error(`"refs": ${ref} is not a local branch of ${repo}`);
 		refs[ref] = sha;
 	}
+	const files = await resolveFiles(ctx, params.files ?? []);
 	const profile = resolveProfile(repo, { profile: params.profile }, adapters);
 	githubCredentialStatus(repo);
 	// Asked in the orchestrator's UI, under the key `pi-sbx` would use in that checkout; one launch at a time, so once.
@@ -419,7 +467,9 @@ async function prepareRequest(ctx: ExtensionContext, params: Params, adapters: R
 	};
 	await (ctx.hasUI ? serialized(ctx.ui, consent) : consent());
 	const checkout = { ...checkoutSource(repo, profile), request: { branch, commit, refs } };
-	return { description: params.description, repo, branch, commit, refs, profile, checkout };
+	// Last, so that nothing is left by a refusal.
+	const pack = await packFiles(files);
+	return { description: params.description, repo, branch, commit, refs, profile, checkout, files, pack };
 }
 
 export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<string, SandboxAdapter>) {
@@ -467,7 +517,7 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 			label: "Sandbox subagent",
 			description:
 				"Launches a subagent that works in a Sandbox of its own, on a branch of a git repository of the user's machine. " +
-				"It runs in the background and gets only committed code. Its commits come back to that repository under " +
+				"It runs in the background and gets only committed code, plus the `files` you name. What it leaves in /outbox reaches the user's machine. Its commits come back to that repository under " +
 				"refs/sbx/<agent id>/<branch>; no branch of the user's moves. get_subagent_result and steer_subagent work as for other subagents.",
 			promptSnippet: "Launch a subagent that works in a Sandbox of its own, on a branch of a local repository",
 			parameters,
@@ -482,21 +532,28 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 				} catch (error) {
 					throw new Error(`${TOOL} cannot give its agents a Sandbox: ${message(error)}`);
 				}
-				removeDeadAnchors();
+				removeDeadLeftovers();
 				const request = await prepareRequest(toolCtx, params, adapters);
-				if (closed || signal?.aborted) throw new Error("the launch was aborted; nothing was launched");
-				const id = service.spawn(params.subagent_type ?? "general-purpose", params.prompt, {
-					description: params.description,
-					model: params.model,
-					thinkingLevel: params.thinking,
-					foreground: false,
-				});
+				let id: string;
+				try {
+					if (closed || signal?.aborted) throw new Error("the launch was aborted; nothing was launched");
+					id = service.spawn(params.subagent_type ?? "general-purpose", params.prompt, {
+						description: params.description,
+						model: params.model,
+						thinkingLevel: params.thinking,
+						foreground: false,
+					});
+				} catch (error) {
+					dropPack(request);
+					throw error;
+				}
 				// No await since `spawn`: the provider looks the id up after yielding.
 				agents.set(id, new SandboxedAgent(id, request, service, toolCtx));
 				const result =
 					"Sandboxed subagent launched in the background.\n" +
 					`Agent ID: ${id}\n` +
-					`Its commits arrive in ${request.repo} as refs/sbx/${id}/${request.branch}, after each of its turns; no branch moves.`;
+					`Its commits arrive in ${request.repo} as refs/sbx/${id}/${request.branch}, after each of its turns; no branch moves.\n` +
+					`Files it leaves in ${OUTBOX} arrive in ${outboxDir(id)}.`;
 				return { content: [{ type: "text" as const, text: result }], details: undefined };
 			},
 		});
@@ -517,7 +574,10 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 		const { id } = data as { id: string };
 		const agent = agents.get(id);
 		const status = service?.getRecord(id)?.status;
-		if (agent?.connection && (status === "stopped" || status === "error")) void agent.end(interruption(status, status));
+		if (status !== "stopped" && status !== "error") return;
+		// One stopped in the queue has no other notice.
+		agent?.dropFiles();
+		if (agent?.connection) void agent.end(interruption(status, status));
 	};
 	pi.events.on("subagents:failed", ended);
 	pi.events.on("subagents:resumed", ended);

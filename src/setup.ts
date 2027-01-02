@@ -46,6 +46,8 @@ export interface OpenHooks {
 	beforeCreate?(): void;
 	/** As soon as the Sandbox exists, before anything enters it. */
 	created?(id: string): void;
+	/** After the checkout is copied, before the Sandbox is ready. */
+	copied?(id: string): Promise<void>;
 }
 
 /**
@@ -91,6 +93,10 @@ export async function openSandbox(
 			throw error;
 		});
 	}
+	await hooks?.copied?.(id).catch(async (error) => {
+		await adapter.destroy(id).catch(() => {});
+		throw error;
+	});
 	log(`pi-sbx · ready in ${((performance.now() - started) / 1000).toFixed(1)}s`);
 	return { id, optionalClis };
 }

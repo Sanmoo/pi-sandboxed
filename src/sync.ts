@@ -131,7 +131,7 @@ export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionCont
 }
 
 /** `start`'s result, or a rejection as soon as `signal` aborts, whatever `start` does then. */
-async function unlessAborted<T>(signal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
+export async function unlessAborted<T>(signal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
 	if (!signal) return start();
 	signal.throwIfAborted();
 	let abort!: () => void;

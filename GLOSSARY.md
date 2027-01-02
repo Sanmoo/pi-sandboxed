@@ -16,6 +16,10 @@ _Avoid_: parent, host session
 A subagent that an Orchestrator session launched to work in a Sandbox of its own. A subagent of a sandbox-mode root is not one: it shares the root's Sandbox.
 _Avoid_: remote agent, worker
 
+**Outbox**:
+The directory in a Sandboxed subagent's Sandbox whose files reach the user's machine without approval, into a directory only that Sandbox writes to.
+_Avoid_: artifacts, downloads
+
 **Sandbox adapter**:
 The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`, `lizard`); every one implements the same interface (`src/adapter.ts`).
 _Avoid_: backend, provider, driver

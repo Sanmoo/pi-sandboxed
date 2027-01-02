@@ -57,9 +57,16 @@ async function requireInSandbox(sandbox: SandboxAccess, ctx: ExtensionContext, s
 /**
  * Writes the Sandbox file or directory `source` to the host path `target`, replacing what is there. The Sandbox is
  * untrusted: the archive is checked and extracted into a private staging dir, links and special files are dropped
- * and modes masked before anything reaches `target`. Returns the dropped paths.
+ * and modes masked before anything reaches `target`, which `directory` requires to be one. Returns the dropped paths.
  */
-async function download(sandbox: SandboxAccess, ctx: ExtensionContext, source: string, target: string, signal?: AbortSignal) {
+export async function download(
+	sandbox: SandboxAccess,
+	ctx: ExtensionContext,
+	source: string,
+	target: string,
+	signal?: AbortSignal,
+	directory = false,
+) {
 	const name = posix.basename(source);
 	if (!name) throw new Error(`Refusing to download ${source}`);
 	const staging = await mkdtemp(join(tmpdir(), "pi-sbx-download-"));
@@ -67,7 +74,7 @@ async function download(sandbox: SandboxAccess, ctx: ExtensionContext, source: s
 		const archive = join(staging, "archive.tar");
 		await sandbox.run(
 			ctx,
-			async (adapter, id) => pipeline(await adapter.receive(id, source), createWriteStream(archive, { mode: 0o600 })),
+			async (adapter, id) => pipeline(await adapter.receive(id, source), createWriteStream(archive, { mode: 0o600 }), { signal }),
 			signal,
 		);
 		const { stdout } = await execFileP("tar", ["-tf", archive], { maxBuffer: 256 * 1024 * 1024 });
@@ -84,6 +91,8 @@ async function download(sandbox: SandboxAccess, ctx: ExtensionContext, source: s
 		const sanitize = async (path: string) => {
 			const info = await lstat(path);
 			if (info.isDirectory()) {
+				// The owner's bits stay, or a later replacement could not remove it.
+				await chmod(path, (info.mode & 0o755) | 0o700);
 				for (const entry of await readdir(path)) await sanitize(join(path, entry));
 			} else if (!info.isFile()) {
 				dropped.push(relative(out, path));
@@ -99,6 +108,9 @@ async function download(sandbox: SandboxAccess, ctx: ExtensionContext, source: s
 			}
 		};
 		await sanitize(join(out, name));
+		// A dropped source must not cost the host what is there.
+		const got = await lstat(join(out, name));
+		if (directory && !got.isDirectory()) throw new Error(`Refusing a Sandbox archive whose ${name} is not a directory`);
 		await mkdir(dirname(target), { recursive: true });
 		await rm(target, { recursive: true, force: true });
 		await cp(join(out, name), target, { recursive: true });

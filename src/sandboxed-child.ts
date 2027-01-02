@@ -4,6 +4,7 @@
 // anywhere else.
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { applyActiveTools, REMOTE_BUILTINS } from "./active-tools.ts";
+import { OUTBOX } from "./agent-files.ts";
 import { isAnchored } from "./anchor.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
 import { registerHostBash } from "./host-bash.ts";
@@ -26,6 +27,8 @@ export interface AgentLink {
 	readonly branch: string;
 	/** The other branches it received. */
 	readonly refs: string[];
+	/** The host files it received, at the same absolute paths. */
+	readonly files: string[];
 	readonly adapterName: string;
 	/** What is logged with it reaches the orchestrator's UI. */
 	readonly ctx: ExtensionContext;
@@ -158,5 +161,7 @@ function agentContext(agent: AgentLink | undefined): string[] {
 		agent.refs.length ? `Other branches you received, as local branches: ${agent.refs.join(", ")}.` : "",
 		"The working directory your prompt shows is on the user's machine: it does not exist in the Sandbox and says nothing about whether there is a git repository.",
 		"`~` in the Sandbox is a different folder from the user's: a path written with `~` does not name a file of theirs.",
+		agent.files.length ? `Files of the user's you received, at the same absolute paths: ${agent.files.join(", ")}.` : "",
+		`Leave the files you deliver, other than commits, in ${OUTBOX}: after each of your turns, what is there is copied to the user's machine.`,
 	].filter(Boolean);
 }

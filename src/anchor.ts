@@ -11,10 +11,15 @@ import { pidAlive } from "./registry.ts";
 
 const run = promisify(execFile);
 
-export function anchorsDir(): string {
+/** pi-sandboxed's directory in the user's cache. */
+export function cacheDir(): string {
 	const cache = process.env.XDG_CACHE_HOME;
-	return join(cache && isAbsolute(cache) ? cache : join(homedir(), ".cache"), "pi-sbx", "anchors");
+	return join(cache && isAbsolute(cache) ? cache : join(homedir(), ".cache"), "pi-sbx");
 }
+
+export const anchorsDir = () => join(cacheDir(), "anchors");
+/** Where the copies of the launches' `files` wait to be sent. */
+const filesDir = () => join(cacheDir(), "files");
 
 const real = (path: string) => {
 	try {
@@ -49,10 +54,16 @@ async function fileAt(repo: string, commit: string, path: string, hops = 0): Pro
 	return fileAt(repo, commit, target, hops + 1);
 }
 
+/** A new directory in `parent`, named after the `pi` holding it, so a crashed one's can be told apart. */
+function ownDir(parent: string): string {
+	mkdirSync(parent, { recursive: true });
+	return mkdtempSync(join(parent, `${process.pid}-`));
+}
+
+export const createFilesDir = () => ownDir(filesDir());
+
 export async function createAnchor(repo: string, commit: string): Promise<string> {
-	mkdirSync(anchorsDir(), { recursive: true });
-	// Named after the `pi` holding it, so a crashed one's can be told apart.
-	const anchor = realpathSync(mkdtempSync(join(anchorsDir(), `${process.pid}-`)));
+	const anchor = realpathSync(ownDir(anchorsDir()));
 	try {
 		for (const name of INSTRUCTION_FILES) {
 			const content = await fileAt(repo, commit, name);
@@ -67,17 +78,19 @@ export async function createAnchor(repo: string, commit: string): Promise<string
 	}
 }
 
-/** Removes the anchors a `pi` that died left behind, told by the PID in their names. */
-export function removeDeadAnchors(): void {
-	let names: string[];
-	try {
-		names = readdirSync(anchorsDir());
-	} catch {
-		return;
-	}
-	for (const name of names) {
-		const pid = Number(/^(\d+)-/.exec(name)?.[1]);
-		if (pid && !pidAlive(pid)) removeAnchor(join(anchorsDir(), name));
+/** Removes the anchors and `files` copies a `pi` that died left behind, told by the PID in their names. */
+export function removeDeadLeftovers(): void {
+	for (const parent of [anchorsDir(), filesDir()]) {
+		let names: string[];
+		try {
+			names = readdirSync(parent);
+		} catch {
+			continue;
+		}
+		for (const name of names) {
+			const pid = Number(/^(\d+)-/.exec(name)?.[1]);
+			if (pid && !pidAlive(pid)) rmSync(join(parent, name), { recursive: true, force: true });
+		}
 	}
 }
 

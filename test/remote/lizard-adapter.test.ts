@@ -8,13 +8,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "../../src/adapter.ts";
 import { createLizardAdapter } from "../../src/adapters/lizard.ts";
 import { createLizardClient, LizardApiError } from "../../src/adapters/lizard-api.ts";
+import { outboxDir, packFiles, syncOutbox } from "../../src/agent-files.ts";
 import { copyCheckout } from "../../src/checkout.ts";
 import { checkContract } from "../../src/contract.ts";
 import { BUILTIN_PYTHON_ENVIRONMENT, environmentKey } from "../../src/environment.ts";
@@ -220,6 +221,21 @@ if (!key || !projectId) {
 
 			await adapter.send(id, spawn("tar", ["-c", "-C", "/", "-f", "-", relative("/", skill)]).stdout, "/");
 			assert.equal(await run(`stat -c %U ${skill} ${dirname(skill)} ${skill}/SKILL.md /tmp`), "node\nnode\nnode\nroot\n");
+
+			// A Sandboxed subagent's /outbox, made by the pack of its `files`, is the user's too, and comes back.
+			const cache = process.env.XDG_CACHE_HOME;
+			process.env.XDG_CACHE_HOME = tempDir("user-cache");
+			try {
+				const pack = await packFiles([join(skill, "SKILL.md")]);
+				await adapter.send(id, createReadStream(pack.archive), "/");
+				assert.equal(await run("stat -c %U /outbox && mkdir /outbox/d && echo x > /outbox/d/x && echo ok"), "node\nok\n");
+				const access = { run: (_ctx: unknown, operation: (a: typeof adapter, i: string) => unknown) => operation(adapter, id) } as unknown as SandboxConnection;
+				await syncOutbox(access, { ui: { notify: () => {} } } as unknown as ExtensionContext, "remote", undefined, new AbortController().signal);
+				assert.equal(readFileSync(join(outboxDir("remote"), "d/x"), "utf8"), "x\n");
+			} finally {
+				if (cache === undefined) delete process.env.XDG_CACHE_HOME;
+				else process.env.XDG_CACHE_HOME = cache;
+			}
 
 			await adapter.stop(id);
 			await adapter.resume(id);
