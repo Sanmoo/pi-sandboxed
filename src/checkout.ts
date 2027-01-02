@@ -223,8 +223,8 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 	}
 }
 
-/** Past this the fetch is given up, so it never holds up the Sandbox's creation for long. */
-const FETCH_TIMEOUT_MS = 10_000;
+/** Past this a fetch of `origin` is given up, so it never holds up the Sandbox's creation or the end of a turn for long. */
+export const FETCH_TIMEOUT_MS = 10_000;
 
 /**
  * Fetches `origin` on the host and tells how many commits the current branch is behind its upstream; undefined when

@@ -34,6 +34,22 @@ test("an agent that committed everything leaves no Sandbox, anchor or registry e
 	});
 });
 
+test("an agent whose push the host could not fetch leaves no Sandbox: its commits came without it", async () => {
+	const repo = targetRepo();
+	const origin = join(tempDir("remote"), "app.git");
+	git(repo, "clone", "-q", "--bare", repo, origin);
+	git(repo, "remote", "add", "origin", origin);
+	await withOrchestrator({}, async (o) => {
+		const unreachable = `git -C '${repo}' remote set-url origin '${origin}/missing'`;
+		const id = await launch(o, "A", [`${commit("A")} && git push -q origin t/1 && ${unreachable}`], repo);
+		const [result] = await o.wait(id);
+		assert.doesNotMatch(result!.text, /last sync failed|continue:/);
+		await gone(o);
+		assert.equal(ref(repo, id), "A");
+		assert.match(o.ui.notifications.map((n) => n.message).join("\n"), /could not fetch origin/);
+	});
+});
+
 const LEFT: [string, string, RegExp][] = [
 	["a file not committed", "echo x > loose", /uncommitted changes/],
 	["a stash over a clean tree", "echo x >> README && git stash -q", /a stash/],

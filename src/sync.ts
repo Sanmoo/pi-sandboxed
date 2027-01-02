@@ -5,16 +5,16 @@
 import { execFile } from "node:child_process";
 import { createWriteStream, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
-import { NO_HOOKS } from "./checkout.ts";
+import { FETCH_TIMEOUT_MS, NO_HOOKS } from "./checkout.ts";
 import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
-import { setupLog } from "./setup.ts";
+import { errorMessage, setupLog } from "./setup.ts";
 import { quote } from "./shell.ts";
-import { unlessAborted } from "./wait.ts";
+import { unlessAborted, within } from "./wait.ts";
 
 const run = promisify(execFile);
 // A credential prompt would hang the turn: `git fetch origin` uses only what needs no terminal.
@@ -34,6 +34,7 @@ export interface SyncRequest {
 export type Unsaved = "uncommitted" | "detached" | "stash" | "submodule";
 
 export interface SyncResult {
+	/** Whether the Sandbox's commits are on the host; a failed fetch of `origin` loses none and does not count. */
 	ok: boolean;
 	/** The branches that moved and are now on the host. */
 	moved: { branch: string; commit: string }[];
@@ -43,7 +44,10 @@ export interface SyncResult {
 	unsaved?: Unsaved[];
 }
 
-/** In the Sandbox's repository: the bundle being transferred, and the remote-tracking refs seen at the last sync. */
+/**
+ * In the Sandbox's repository: the bundle being transferred, and the remote-tracking refs the host last fetched
+ * `origin` for; `.new` has those of the current report, which replace them once it is fetched.
+ */
 const BUNDLE = ".git/pi-sbx-sync.bundle";
 const REMOTES = ".git/pi-sbx-remotes";
 const remotesNow = "git for-each-ref --format='%(objectname) %(refname)' refs/remotes";
@@ -99,7 +103,8 @@ for modules in "$common/modules" "$common"/worktrees/*/modules; do
 	) || echo "left submodule"
 done
 echo checked
-[ "$(${remotesNow})" = "$(cat ${REMOTES} 2>/dev/null)" ] || echo pushed
+${remotesNow} > ${REMOTES}.new
+[ "$(cat ${REMOTES}.new)" = "$(cat ${REMOTES} 2>/dev/null)" ] || echo pushed
 new=()
 while read -r sha branch; do
 	[ "$sha" = "$(git rev-parse -q --verify "refs/pi-sbx/synced/$branch")" ] && continue
@@ -108,6 +113,26 @@ while read -r sha branch; do
 done < <(git for-each-ref --format='%(objectname) %(refname:strip=2)' refs/heads)
 if [ \${#new[@]} -gt 0 ]; then git bundle create -q ${BUNDLE} "\${new[@]}" --not --glob='refs/pi-sbx/synced/*' && echo bundle; fi
 `;
+
+// The last fetch of `origin` asked for, by repository; on `globalThis`, so every instance of the extension in this process shares them.
+const fetches = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:origin-fetches")] ??= new Map()) as Map<string, Promise<unknown>>;
+
+/**
+ * Fetches `origin` on the host, one at a time per repository (its worktrees share the refs): git refuses one of two
+ * fetches that bring the same ref. The time limit includes the wait for the others, as the end of a turn waits for it.
+ */
+async function fetchOrigin(host: string, signal: AbortSignal | undefined): Promise<void> {
+	const repository = resolve(host, (await git(host, signal, "rev-parse", "--git-common-dir")).trim());
+	const given = new AbortController();
+	const stop = signal ? AbortSignal.any([signal, given.signal]) : given.signal;
+	const previous = fetches.get(repository) ?? Promise.resolve();
+	const fetch = previous.then(() => git(host, stop, "fetch", "-q", "origin"));
+	const settled = fetch.then(() => {}, () => {}).finally(() => {
+		if (fetches.get(repository) === settled) fetches.delete(repository);
+	});
+	fetches.set(repository, settled);
+	await within(FETCH_TIMEOUT_MS, fetch, signal).finally(() => given.abort());
+}
 
 /** Brings the Sandbox's new commits to the host's repository; failures are warnings, never thrown. */
 export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionContext, { repo, prefix, signal }: SyncRequest): Promise<SyncResult> {
@@ -145,14 +170,19 @@ export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionCont
 			await script(`printf %s ${quote(synced)} | git update-ref --stdin`);
 			log(`pi-sbx · sync: ${moved.map(([, branch]) => `sbx/${prefix}/${branch}`).join(", ")}`);
 		}
-		await script(`rm -f ${BUNDLE}; ${remotesNow} > ${REMOTES}`);
-		if (pushed) {
-			await git(host, signal, "fetch", "-q", "origin");
-			log("pi-sbx · sync: fetched origin");
-		}
+		await script(`rm -f ${BUNDLE}`);
 		result.ok = true;
+		if (pushed) {
+			try {
+				await fetchOrigin(host, signal);
+				await script(`mv ${REMOTES}.new ${REMOTES}`);
+				log("pi-sbx · sync: fetched origin");
+			} catch (error) {
+				log(`pi-sbx · sync: could not fetch origin, retrying next turn: ${errorMessage(error)}`, "warning");
+			}
+		}
 	} catch (error) {
-		log(`pi-sbx · sync: failed, retrying next turn: ${error instanceof Error ? error.message : String(error)}`, "warning");
+		log(`pi-sbx · sync: failed, retrying next turn: ${errorMessage(error)}`, "warning");
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}

@@ -1,9 +1,10 @@
 // The outgoing sync as called by someone other than the turn's end (#134): chosen host repository and ref prefix,
 // cancellation, and a result that says what came back and what would be lost with the Sandbox.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { copyCheckout } from "../../src/checkout.ts";
 import { readEntry } from "../../src/registry.ts";
@@ -28,10 +29,10 @@ interface Session {
 	sync(signal?: AbortSignal): ReturnType<typeof syncCommits>;
 }
 
-/** A root session's Sandbox over `makeRepo`'s repository, with the checkout copied. */
-async function withSandbox(body: (s: Session) => Promise<void>) {
-	const repo = tempDir("host");
-	makeRepo(repo);
+/** A root session's Sandbox over `makeRepo`'s repository, or the given checkout, with the checkout copied. */
+async function withSandbox(body: (s: Session) => Promise<void>, checkout?: string) {
+	const repo = checkout ?? tempDir("host");
+	if (!checkout) makeRepo(repo);
 	process.env.PI_SBX_CONFIG_DIR = githubConfigDir(TOKEN, "app");
 	const adapter = createTempDirAdapter();
 	const sandbox = new SandboxConnection({ adapter: "double", recreate: false }, { double: adapter });
@@ -172,5 +173,84 @@ test("neither the explicit copy nor the sync runs the repository's hooks on the 
 		await s.sh(commit("four"));
 		assert.equal((await s.sync()).moved.length, 1, s.warnings.join("\n"));
 		assert.equal(existsSync(ran), false);
+	});
+});
+
+/** Gives `repo` a local bare `origin`, which the double's Sandbox reaches too, as it runs on the host. */
+function localOrigin(repo: string): string {
+	const origin = join(tempDir("remote"), "app.git");
+	git(repo, "clone", "-q", "--bare", repo, origin);
+	return origin;
+}
+
+/** Commits `name` in the Sandbox and pushes it to `origin` as that branch. */
+const push = (s: Session, origin: string, name: string) =>
+	s.sh(`${commit(name)} && git remote set-url origin '${origin}' && git push -q origin HEAD:refs/heads/${name}`);
+
+/** Makes the host's fetches of `origin` run `script` in place of git-upload-pack. */
+function uploadPack(repo: string, script: string) {
+	const path = join(tempDir("upload-pack"), "upload-pack");
+	writeFileSync(path, `#!/bin/sh\n${script}\n`);
+	chmodSync(path, 0o755);
+	git(repo, "config", "remote.origin.uploadpack", path);
+}
+
+test("a failed fetch of origin is a warning of its own, and the next sync tries it again", async () => {
+	await withSandbox(async (s) => {
+		const origin = localOrigin(s.repo);
+		git(s.repo, "remote", "set-url", "origin", join(origin, "missing"));
+		await push(s, origin, "four");
+		const four = git(s.ws, "rev-parse", "HEAD");
+		const result = await s.sync();
+		assert.equal(result.ok, true, "the commits are on the host");
+		assert.equal(git(s.repo, "rev-parse", "refs/sbx/x/feat"), four);
+		assert.match(s.warnings.join("\n"), /could not fetch origin, retrying next turn/);
+
+		git(s.repo, "remote", "set-url", "origin", origin);
+		assert.equal((await s.sync()).ok, true);
+		assert.equal(git(s.repo, "rev-parse", "refs/remotes/origin/four"), four);
+		assert.equal(s.warnings.length, 1);
+	});
+});
+
+test("syncs of one repository, its worktrees included, fetch origin one at a time", async () => {
+	await withSandbox(async (a) => {
+		const origin = localOrigin(a.repo);
+		git(a.repo, "remote", "set-url", "origin", origin);
+		const worktree = join(tempDir("worktree"), "b");
+		git(a.repo, "worktree", "add", "-q", "-b", "b", worktree);
+		await withSandbox(async (b) => {
+			await push(a, origin, "four");
+			await push(b, origin, "five");
+			const log = join(tempDir("fetches"), "log");
+			uploadPack(a.repo, `echo start >> '${log}'; sleep 0.3; echo end >> '${log}'; exec git-upload-pack "$@"`);
+			const results = await Promise.all([a.sync(), b.sync()]);
+			assert.deepEqual([...a.warnings, ...b.warnings], []);
+			assert.deepEqual(results.map((r) => r.ok), [true, true]);
+			assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["start", "end", "start", "end"]);
+		}, worktree);
+	});
+});
+
+test("a fetch of origin that does not answer is given up after 10 s, also by the sync waiting behind it", async () => {
+	await withSandbox(async (s) => {
+		const origin = localOrigin(s.repo);
+		git(s.repo, "remote", "set-url", "origin", origin);
+		await push(s, origin, "four");
+		const started = join(tempDir("fetches"), "started");
+		uploadPack(s.repo, `echo $$ > '${started}'; exec sleep 60`);
+		mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			const syncs = Promise.all([s.sync(), s.sync()]);
+			while (!existsSync(started) || !readFileSync(started, "utf8")) await new Promise((resolve) => setImmediate(resolve));
+			// The second sync gets to its wait meanwhile.
+			for (const end = Date.now() + 1000; Date.now() < end; ) await new Promise((resolve) => setImmediate(resolve));
+			mock.timers.tick(10_000);
+			assert.deepEqual((await syncs).map((r) => r.ok), [true, true]);
+		} finally {
+			mock.timers.reset();
+			if (existsSync(started)) spawnSync("kill", [readFileSync(started, "utf8").trim()]);
+		}
+		assert.equal(s.warnings.filter((w) => /could not fetch origin.*no answer in 10s/.test(w)).length, 2, s.warnings.join("\n"));
 	});
 });
