@@ -41,11 +41,18 @@ test("two launches in one message each work in their own Sandbox, and their comm
 	const repo = targetRepo();
 	const tip = git(repo, "rev-parse", "t/1");
 	await withOrchestrator({}, async (o) => {
+		const created: string[] = [];
+		const create = o.adapter.create.bind(o.adapter);
+		o.adapter.create = async (...args) => {
+			const id = await create(...args);
+			created.push(id);
+			return id;
+		};
 		const launched = await o.calls(o.sandboxed("A", [commit("A")], { repo, branch: "t/1" }), o.sandboxed("B", [commit("B")], { repo, branch: "t/1" }));
 		const ids = launched.map(o.idOf);
 		assert.match(launched[0]!.text, new RegExp(`refs/sbx/${ids[0]}/`));
-		const finished = await o.wait(...ids);
-		assert.equal((await o.adapter.list()).length, 2, finished.map((r) => r.text).join("\n"));
+		await o.wait(...ids);
+		assert.equal(new Set(created).size, 2);
 		assert.deepEqual(ids.map((id) => git(repo, "show", `refs/sbx/${id}/t/1:quem`)), ["A", "B"]);
 		assert.equal(git(repo, "rev-parse", "t/1"), tip, "the host's branch did not move");
 	});
