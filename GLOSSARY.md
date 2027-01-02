@@ -49,7 +49,7 @@ The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`
 _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contract"
 
 **Idle stop**:
-The Sandbox of a root session on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); Pi stays open and the next prompt, `!` command or Sandbox operation resumes it; a run that reaches no Sandbox (such as a tool-free turn started by another extension) does not.
+The Sandbox of a root session, or of a Sandboxed subagent, on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); a Sandboxed subagent's activity is its run; Pi stays open and the next prompt, `!` command or Sandbox operation resumes it; a run that reaches no Sandbox (such as a tool-free turn started by another extension) does not.
 _Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state; Lizard's pause is how one of its Sandboxes stops)
 
 **Unused image**:
@@ -61,11 +61,11 @@ What a Sandbox has cost over its whole life (running and stopped, across every s
 _Avoid_: credits, billing, spend
 
 **Resumable Sandbox**:
-A stopped Sandbox that a session not open now would still reattach when resumed, or that a new Sandboxed subagent can still continue.
+A stopped Sandbox that a session not open now would still reattach when resumed; or a Sandboxed subagent's Sandbox that no `pi` holds and a new Sandboxed subagent can still continue, stopped or left running by a crash.
 _Avoid_: suspended, paused, idle (an Idle stop leaves the session open, and that Sandbox is in use)
 
 **Orphaned Sandbox**:
-A Sandbox no session would reattach any more: its session replaced it, or every session that used it is gone.
+A Sandbox no session would reattach any more: its session replaced it, or every session that used it is gone; or a Sandboxed subagent's Sandbox that was to be destroyed and could not be, or whose first opening never finished before its `pi` let it go.
 _Avoid_: stale, dangling, leftover
 
 **Host command**:
