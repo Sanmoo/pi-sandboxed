@@ -73,7 +73,9 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			mirrorPromptedPaths(sandbox, ctx, event.systemPrompt, event.systemPromptOptions.skills ?? []),
 		);
 		// A turn that reached no idle-stopped Sandbox (e.g. another extension's tool-free turn) has nothing to sync and must not resume it.
-		pi.on("turn_end", (_event, ctx) => (sandbox.ownsSandbox && !sandbox.idleStopped ? syncCommits(sandbox, ctx) : undefined));
+		pi.on("turn_end", async (_event, ctx) => {
+			if (sandbox.ownsSandbox && !sandbox.idleStopped) await syncCommits(sandbox, ctx, { repo: ctx.cwd, prefix: ctx.sessionManager.getSessionId() });
+		});
 		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.
 		pi.on("before_agent_start", (event) => {

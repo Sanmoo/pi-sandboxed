@@ -1,6 +1,7 @@
 // Code leaving the Sandbox: after every turn, the Sandbox's new commits are fetched into the user's repository under
 // `refs/sbx/<session>/<branch>` (which `git log sbx/<session>/<branch>` resolves), never a branch, so the user's
-// checkout and branches are never touched. Only the root session syncs; children share its Sandbox.
+// checkout and branches are never touched. A root session's children share its Sandbox and do not sync it. Host git
+// calls run without the repository's hooks, which moving a ref would fire.
 import { execFile } from "node:child_process";
 import { createWriteStream, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +9,8 @@ import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { SandboxAdapter } from "./adapter.ts";
+import { NO_HOOKS } from "./checkout.ts";
 import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
 import { setupLog } from "./setup.ts";
 import { quote } from "./shell.ts";
@@ -15,8 +18,29 @@ import { quote } from "./shell.ts";
 const run = promisify(execFile);
 // A credential prompt would hang the turn: `git fetch origin` uses only what needs no terminal.
 const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-const git = async (cwd: string, ...args: string[]) =>
-	(await run("git", args, { cwd, env: gitEnv, maxBuffer: 64 * 1024 * 1024 })).stdout;
+const git = async (cwd: string, signal: AbortSignal | undefined, ...args: string[]) =>
+	(await run("git", [...NO_HOOKS, ...args], { cwd, env: gitEnv, signal, maxBuffer: 64 * 1024 * 1024 })).stdout;
+
+export interface SyncRequest {
+	/** The host checkout that gets the commits. */
+	repo: string;
+	/** Refs land in `refs/sbx/<prefix>/<branch>`. */
+	prefix: string;
+	signal?: AbortSignal;
+}
+
+/** Something in the Sandbox that destroying it would lose; `detached` is a commit no branch reaches. */
+export type Leftover = "uncommitted" | "detached" | "stash";
+
+export interface SyncResult {
+	ok: boolean;
+	/** The branches that moved and are now on the host. */
+	moved: { branch: string; commit: string }[];
+	/** Whether /workspace has uncommitted changes; absent when the Sandbox could not be asked. */
+	uncommitted?: boolean;
+	/** Over /workspace and every worktree; absent when unknown, which is not the same as nothing. */
+	leftovers?: Leftover[];
+}
 
 /** In the Sandbox's repository: the bundle being transferred, and the remote-tracking refs seen at the last sync. */
 const BUNDLE = ".git/pi-sbx-sync.bundle";
@@ -29,7 +53,14 @@ const remotesNow = "git for-each-ref --format='%(objectname) %(refname)' refs/re
 const REPORT = `
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 rm -f ${BUNDLE}
-[ -z "$(git status --porcelain)" ] || echo uncommitted
+[ -z "$(git status --porcelain)" ] || { echo uncommitted; echo "left uncommitted"; }
+! git rev-parse -q --verify refs/stash >/dev/null || echo "left stash"
+# Other worktrees, ignored directories included; without optional locks, as agents may be working in them.
+while read -r key tree; do
+	[ "$key" = worktree ] && [ -d "$tree" ] || continue
+	[ "$tree" -ef . ] || { changes=$(git --no-optional-locks -C "$tree" status --porcelain) && [ -z "$changes" ]; } || echo "left uncommitted"
+	head=$(git -C "$tree" rev-parse -q --verify HEAD) && [ -z "$(git for-each-ref --count=1 --contains "$head" refs/heads)" ] && echo "left detached"
+done < <(git worktree list --porcelain)
 [ "$(${remotesNow})" = "$(cat ${REMOTES} 2>/dev/null)" ] || echo pushed
 new=()
 while read -r sha branch; do
@@ -40,41 +71,64 @@ done < <(git for-each-ref --format='%(objectname) %(refname:strip=2)' refs/heads
 if [ \${#new[@]} -gt 0 ]; then git bundle create -q ${BUNDLE} "\${new[@]}" --not --glob='refs/pi-sbx/synced/*' && echo bundle; fi
 `;
 
-/** Brings the turn's new commits to the host's repository; failures are warnings, never thrown. */
-export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionContext): Promise<void> {
+/** Brings the Sandbox's new commits to the host's repository; failures are warnings, never thrown. */
+export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionContext, { repo, prefix, signal }: SyncRequest): Promise<SyncResult> {
 	const log = setupLog(ctx);
-	const host = await git(ctx.cwd, "rev-parse", "--show-toplevel").then((out) => out.trim(), () => undefined);
-	if (!host) return;
+	const result: SyncResult = { ok: false, moved: [] };
+	const host = await git(repo, signal, "rev-parse", "--show-toplevel").then((out) => out.trim(), () => undefined);
+	if (!host) return result;
 	const temp = mkdtempSync(join(tmpdir(), "pi-sbx-sync-"));
+	// Every step in the Sandbox ends with the signal, also one that never answers.
+	const inSandbox = <T>(operation: Parameters<typeof sandbox.run<T>>[1]) =>
+		unlessAborted(signal, () => sandbox.run(ctx, operation, signal));
+	const script = (text: string) => inSandbox((adapter, id) => exec(adapter, id, text, signal));
 	try {
-		const report = (await exec(sandbox, ctx, REPORT)).split("\n");
-		sandbox.recordTurn(ctx, report.includes("uncommitted"));
+		const report = (await script(REPORT)).split("\n");
+		result.uncommitted = report.includes("uncommitted");
+		result.leftovers = (["uncommitted", "detached", "stash"] as const).filter((left) => report.includes(`left ${left}`));
+		sandbox.recordTurn(ctx, result.uncommitted);
 		const moved = await movedBranches(report);
 		const pushed = report.includes("pushed");
-		const prefix = `refs/sbx/${ctx.sessionManager.getSessionId()}/`;
+		const refs = `refs/sbx/${prefix}/`;
 
 		if (report.includes("bundle")) {
-			const tar = await sandbox.run(ctx, (adapter, id) => adapter.receive(id, `${WORKSPACE}/${BUNDLE}`));
-			const bundle = await extractBundle(tar, temp);
-			await git(host, "fetch", "-q", "--no-write-fetch-head", bundle, `+refs/heads/*:${prefix}*`);
+			const tar = await inSandbox((adapter, id) => adapter.receive(id, `${WORKSPACE}/${BUNDLE}`));
+			const bundle = await extractBundle(tar, temp, signal);
+			await git(host, signal, "fetch", "-q", "--no-write-fetch-head", bundle, `+refs/heads/*:${refs}*`);
 		}
 		if (moved.length > 0) {
 			// Branches that only moved to commits the host already has are not in the bundle.
-			const updates = moved.map(([sha, branch]) => `update ${prefix}${branch} ${sha}\n`).join("");
-			await run("sh", ["-c", `printf %s "$1" | git update-ref --stdin`, "sh", updates], { cwd: host });
+			const updates = moved.map(([sha, branch]) => `update ${refs}${branch} ${sha}\n`).join("");
+			await run("sh", ["-c", `printf %s "$1" | git ${NO_HOOKS.join(" ")} update-ref --stdin`, "sh", updates], { cwd: host, signal });
+			result.moved = moved.map(([commit, branch]) => ({ branch, commit }));
 			const synced = moved.map(([sha, branch]) => `update refs/pi-sbx/synced/${branch} ${sha}\n`).join("");
-			await exec(sandbox, ctx, `printf %s ${quote(synced)} | git update-ref --stdin`);
-			log(`pi-sbx · sync: ${moved.map(([, branch]) => `sbx/${ctx.sessionManager.getSessionId()}/${branch}`).join(", ")}`);
+			await script(`printf %s ${quote(synced)} | git update-ref --stdin`);
+			log(`pi-sbx · sync: ${moved.map(([, branch]) => `sbx/${prefix}/${branch}`).join(", ")}`);
 		}
-		await exec(sandbox, ctx, `rm -f ${BUNDLE}; ${remotesNow} > ${REMOTES}`);
+		await script(`rm -f ${BUNDLE}; ${remotesNow} > ${REMOTES}`);
 		if (pushed) {
-			await git(host, "fetch", "-q", "origin");
+			await git(host, signal, "fetch", "-q", "origin");
 			log("pi-sbx · sync: fetched origin");
 		}
+		result.ok = true;
 	} catch (error) {
 		log(`pi-sbx · sync: failed, retrying next turn: ${error instanceof Error ? error.message : String(error)}`, "warning");
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
+	}
+	return result;
+}
+
+/** `start`'s result, or a rejection as soon as `signal` aborts, whatever `start` does then. */
+async function unlessAborted<T>(signal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
+	if (!signal) return start();
+	signal.throwIfAborted();
+	let abort!: () => void;
+	const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", (abort = () => reject(signal.reason)), { once: true }));
+	try {
+		return await Promise.race([start(), aborted]);
+	} finally {
+		signal.removeEventListener("abort", abort);
 	}
 }
 
@@ -99,9 +153,9 @@ async function movedBranches(report: string[]): Promise<[sha: string, branch: st
 }
 
 /** Extracts the bundle from the Sandbox's tar into `dir`, refusing an archive with anything but that one file. */
-async function extractBundle(tar: NodeJS.ReadableStream, dir: string): Promise<string> {
+async function extractBundle(tar: NodeJS.ReadableStream, dir: string, signal?: AbortSignal): Promise<string> {
 	const archive = join(dir, "sync.tar");
-	await pipeline(tar, createWriteStream(archive));
+	await pipeline(tar, createWriteStream(archive), { signal });
 	const name = basename(BUNDLE);
 	const entries = (await run("tar", ["-tf", archive])).stdout.split("\n").filter(Boolean);
 	const out = join(dir, "out");
@@ -115,11 +169,9 @@ async function extractBundle(tar: NodeJS.ReadableStream, dir: string): Promise<s
 }
 
 /** Runs a script in /workspace; returns its output, throwing on a non-zero exit. */
-async function exec(sandbox: SandboxConnection, ctx: ExtensionContext, script: string): Promise<string> {
+async function exec(adapter: SandboxAdapter, id: string, script: string, signal?: AbortSignal): Promise<string> {
 	let output = "";
-	const { exitCode } = await sandbox.run(ctx, (adapter, id) =>
-		adapter.exec(id, script, { cwd: WORKSPACE, env: {}, onData: (d) => (output += d) }),
-	);
+	const { exitCode } = await adapter.exec(id, script, { cwd: WORKSPACE, env: {}, signal, onData: (d) => (output += d) });
 	if (exitCode !== 0) throw new Error(`exit ${exitCode}: ${output.trim()}`);
 	return output;
 }
