@@ -231,6 +231,13 @@ test("an /outbox that is not a directory counts as a failed fetch and keeps the 
 test("an agent stopped in the turn that wrote to the Outbox has the file on the host", async () => {
 	await withOrchestrator({}, async (o) => {
 		const marks = tempDir("marks");
+		// The fetches of both turns a stop ends fail: only the last sync can bring the file.
+		const exec = o.adapter.exec.bind(o.adapter);
+		let fetches = 0;
+		o.adapter.exec = async (id, command, options) => {
+			if (command.includes("pi-sbx-outbox") && ++fetches <= 2) throw new Error("boom");
+			return exec(id, command, options);
+		};
 		const id = await launch(o, "A", [`echo a > ${BOX}/a.md && touch ${marks}/running && sleep 60`]);
 		await o.until(() => existsSync(join(marks, "running")), "the command to run");
 		o.service.abort(id);

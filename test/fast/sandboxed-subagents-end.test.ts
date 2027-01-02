@@ -165,10 +165,22 @@ test("with `repo` removed while the agent runs, the result says the Sandbox is k
 	});
 });
 
+/** Fails the syncs `of` picks: the turns', so that only the last sync can bring the work. */
+function failSyncs(o: Orchestrator, of: () => boolean) {
+	const exec = o.adapter.exec.bind(o.adapter);
+	o.adapter.exec = async (id, command, options) => {
+		if (command.includes("git worktree list") && of()) throw new Error("boom");
+		return exec(id, command, options);
+	};
+}
+
 test("an agent stopped mid-command has its commit on the host and its Sandbox kept", async () => {
 	const repo = targetRepo();
 	await withOrchestrator({}, async (o) => {
 		const marks = tempDir("marks");
+		let syncs = 0;
+		// A stopped agent has two turns end: the one mid-command and the aborted one after it.
+		failSyncs(o, () => ++syncs <= 2);
 		const id = await launch(o, "A", [`${commit("A")} && touch ${marks}/running && sleep 60`], repo);
 		await o.until(() => existsSync(join(marks, "running")), "the command to run");
 		o.service.abort(id);
@@ -190,6 +202,7 @@ for (const [what, steps, args, reason] of [
 	test(`an agent that ${what}, all committed, has its Sandbox kept`, async () => {
 		const repo = targetRepo();
 		await withOrchestrator({ files: LIMITED }, async (o) => {
+			failSyncs(o, () => o.service.listAgents()[0]?.status === "running");
 			const id = await launch(o, "A", [...steps], repo, args);
 			const [result] = await o.wait(id);
 			assert.match(result!.text, reason);
