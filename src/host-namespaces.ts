@@ -45,7 +45,7 @@ export function guardToolCalls(pi: ExtensionAPI) {
 				[APPROVE, DECLINE],
 				{ signal: ctx.signal },
 			);
-		});
+		}, ctx);
 		return choice === APPROVE && !ctx.signal?.aborted ? undefined : { block: true, reason: `The user declined ${event.toolName}; it did not run.` };
 	});
 }

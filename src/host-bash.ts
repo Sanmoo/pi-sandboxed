@@ -52,7 +52,7 @@ export function registerHostBash(pi: ExtensionAPI) {
 				if (choice === APPROVE) return params.command;
 				if (choice === EDIT) return (await ui.input("Command to run on the host", params.command, { signal })) || undefined;
 				return undefined;
-			});
+			}, ctx);
 			if (signal?.aborted) throw new Error("The run was aborted; nothing ran on the host.");
 			if (!command?.trim()) return text("The user declined the Host command; nothing ran on the host.");
 			// Pi's own bash with local operations: its timeout, truncation, streaming and abort, rooted at the host cwd.

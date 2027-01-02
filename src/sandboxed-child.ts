@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-w
 import { applyActiveTools, REMOTE_BUILTINS } from "./active-tools.ts";
 import { OUTBOX } from "./agent-files.ts";
 import { isAnchored } from "./anchor.ts";
+import { dialogWaits } from "./approval.ts";
 import { CONTEXT_SECTION, contextBlock } from "./context.ts";
 import { registerHostBash } from "./host-bash.ts";
 import { guardToolCalls } from "./host-namespaces.ts";
@@ -143,6 +144,11 @@ function setUp(pi: ExtensionAPI, ctx: ExtensionContext, anchor: string) {
 		sandbox.setRunning(true);
 	});
 	pi.on("agent_settled", () => sandbox.setRunning(false));
+	// Its approvals are asked in the orchestrator's UI: like a root's, they pause its Idle stop.
+	const session = ctx.sessionManager.getSessionId();
+	let dialogs = 0;
+	dialogWaits.set(session, (waiting) => sandbox.setWaiting((dialogs += waiting ? 1 : -1) > 0));
+	pi.on("session_shutdown", () => void dialogWaits.delete(session));
 	pi.on("turn_end", () => link()?.syncTurn());
 	pi.on("user_bash", (_event, bashCtx) => {
 		const operations = bashOperations(sandbox, bashCtx);

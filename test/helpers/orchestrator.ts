@@ -13,8 +13,8 @@ export const subagentsPath = fileURLToPath(new URL("../../node_modules/@gotgenes
 
 export type ToolResult = { text: string; isError: boolean };
 type Call = { name: string; args: Record<string, unknown> };
-/** One child tool call, a bash command, or a model response that fails. */
-type Step = string | Call | { error: string };
+/** One child tool call, a bash command, several calls in one response, or a model response that fails. */
+type Step = string | Call | Call[] | { error: string };
 
 export interface OrchestratorOptions extends Partial<Pick<Seam1Options, "files" | "ui">> {
 	/** The pi-sbx user config; `adapter` defaults to the double. */
@@ -95,11 +95,13 @@ export async function orchestrate(options: OrchestratorOptions = {}) {
 			name,
 			toolResults.map((r) => ({ text: textOf(r.content), isError: r.isError })),
 		);
-		const next = children.get(name)?.[toolResults.length];
+		// One step per response that called tools.
+		const done = context.messages.filter((m) => m.role === "assistant" && m.content.some((c) => c.type === "toolCall")).length;
+		const next = children.get(name)?.[done];
 		if (next === undefined) return fauxAssistantMessage(fauxText(`${name} done`));
 		if (typeof next !== "string" && "error" in next) return fauxAssistantMessage(fauxText(""), { stopReason: "error", errorMessage: next.error });
-		const call = toCall(next);
-		return fauxAssistantMessage(fauxToolCall(call.name, call.args as never), { stopReason: "toolUse" });
+		const calls = (Array.isArray(next) ? next : [next]).map(toCall);
+		return fauxAssistantMessage(calls.map((c) => fauxToolCall(c.name, c.args as never)), { stopReason: "toolUse" });
 	};
 	h.faux.setResponses(Array(500).fill(step));
 

@@ -283,6 +283,27 @@ test("the agent's host tools ask in the orchestrator's UI and run where Pi was o
 	});
 });
 
+test("an agent waiting on approval dialogs is idle-stopped like a root's, until the last one is answered", async () => {
+	const repo = targetRepo();
+	const agent = "---\ndescription: d\ntools: bash, host_bash\n---\nWork.\n";
+	await withOrchestrator({ config: { idleStopMinutes: 0.005 }, files: { ".pi/agents/hoster.md": agent } }, async (o) => {
+		const first = Promise.withResolvers<string>();
+		const second = Promise.withResolvers<string>();
+		o.ui.answers.push(first.promise, second.promise);
+		const ask = { name: "host_bash", args: { command: "true", reason: "look" } };
+		const id = o.idOf((await o.calls(o.sandboxed("A", [[ask, ask], "echo back"], { repo, branch: "t/1", subagent_type: "hoster" })))[0]!);
+		await o.until(() => o.ui.prompts.length === 1, "the first dialog");
+		await o.until(async () => (await o.states())[0] === "stopped", "the Idle stop");
+		first.resolve("Decline");
+		await o.until(() => o.ui.prompts.length === 2, "the second dialog");
+		// Answering was activity: the Sandbox is back, and stops again while the second dialog waits.
+		await o.until(async () => (await o.states())[0] === "stopped", "the Idle stop with one dialog left");
+		second.resolve("Decline");
+		await o.wait(id);
+		assert.equal(o.results.get("A")!.at(-1)!.text.trim(), "back");
+	});
+});
+
 test("the agent reads the user's skills, copied into its Sandbox", async () => {
 	const repo = targetRepo();
 	const { home, skills } = skillsHome();

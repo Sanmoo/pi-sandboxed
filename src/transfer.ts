@@ -161,6 +161,7 @@ export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxAccess) {
 					proposed,
 					"Host path to upload",
 				),
+				ctx,
 			);
 			if (!chosen) return text("The user declined the upload; nothing was transferred.");
 			const uploaded = await upload(sandbox, ctx, hostPath(ctx, chosen), destination, signal);
@@ -201,7 +202,7 @@ export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxAccess) {
 				if (!(await exists(target))) return target;
 				const replace = await ui.confirm(`Replace ${target}?`, `It exists and would be replaced by ${source} from the Sandbox.`);
 				return replace ? target : undefined;
-			});
+			}, ctx);
 			if (!target) return text("The user declined the download; nothing was written on their computer.");
 			const dropped = await download(sandbox, ctx, source, target, signal);
 			return text(`The user saved ${source} to ${target} on their computer.${droppedNote(dropped)}`);
