@@ -1,9 +1,13 @@
 # The lean environment plus dockerd, for the docker-dind and daytona profiles (daytona builds it on linux/amd64).
 FROM node:24-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git gh ripgrep fd-find python3 docker.io \
+ && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep fd-find python3 procps docker.io \
  && rm -rf /var/lib/apt/lists/* \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd
+# gh: Debian's is too old for GitHub's current API (`gh pr edit` and `gh issue view` fail).
+RUN v=2.106.0 a="$(dpkg --print-architecture)" \
+ && curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_$a.tar.gz" \
+  | tar -xz --no-same-owner -C /usr/local --strip-components=1 "gh_${v}_linux_$a/bin/gh"
 # rtk: pi-rtk-optimizer rewrites bash commands to `rtk ...`, so the binary must be here.
 RUN case "$(uname -m)" in \
       x86_64) t=x86_64-unknown-linux-musl ;; \
