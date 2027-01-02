@@ -1,6 +1,6 @@
 // `sandbox_subagent` (#136): an Orchestrator session launches subagents that work in Sandboxes of their own.
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createExtension } from "../../src/index.ts";
@@ -8,9 +8,11 @@ import { readEntries } from "../../src/registry.ts";
 import { forgetSandboxes, forgetSandboxesPath } from "../helpers/forget-sandboxes.ts";
 import { git } from "../helpers/git-repo.ts";
 import { hostBashOverridePath } from "../helpers/host-bash-override.ts";
+import { hostTouchPath } from "../helpers/host-touch.ts";
 import { installedDoublePath } from "../helpers/installed-double.ts";
 import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator } from "../helpers/orchestrator.ts";
 import { resetRootOnlyDouble, rootOnlyDoublePath } from "../helpers/root-only-double.ts";
+import { skillsHome, writeSkill } from "../helpers/skills.ts";
 import { createTempDirAdapter, type TempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 import { tempDir } from "../helpers/temp.ts";
 
@@ -199,7 +201,83 @@ test("an agent that asked a question and is then stopped has its Sandbox stopped
 		const id = o.idOf((await o.calls(o.sandboxed("A", steps, { repo, branch: "t/1" })))[0]!);
 		await o.until(() => existsSync(join(marks, "running")), "the command to run");
 		o.service.abort(id);
-		await o.until(async () => (await o.states())[0] === "stopped", "the Sandbox to stop");
-		assert.deepEqual(o.anchors(), []);
+		await o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0, "the Sandbox to stop");
+		// pi-subagents still holds its workspace, so it accepts a resume: the tools refuse.
+		o.children.get("A")!.push(mark(marks));
+		await o.call("subagent", { resume: id, prompt: "again", description: "again", subagent_type: "general-purpose" });
+		assert.match(o.results.get("A")!.at(-1)!.text, /Sandbox unreachable.*Nothing was run on the host/s);
+		assert.equal(existsSync(join(marks, "host-marker")), false);
+		assert.deepEqual(await o.states(), ["stopped"]);
+	});
+});
+
+test("an agent that asked a question keeps its Sandbox, idle-stopped like a root's, and a resume works in it", async () => {
+	const repo = targetRepo();
+	await withOrchestrator({ config: { idleStopMinutes: 0.005 } }, async (o) => {
+		const steps = [{ name: "ask_parent", args: { question: "which?" } }];
+		const id = o.idOf((await o.calls(o.sandboxed("A", steps, { repo, branch: "t/1" })))[0]!);
+		await o.wait(id);
+		const [entry] = readEntries();
+		assert.equal(entry!.pid, process.pid, "in use while the question waits");
+		await o.until(async () => (await o.states())[0] === "stopped", "the Idle stop");
+		o.children.get("A")!.push("echo later > later; cat later");
+		await o.call("subagent", { resume: id, prompt: "this one", description: "again", subagent_type: "general-purpose" });
+		assert.equal(o.results.get("A")!.at(-1)!.text.trim(), "later");
+		await o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0, "the end of the agent's life");
+		assert.equal((await o.adapter.list()).length, 1);
+		assert.deepEqual(o.adapter.kept, []);
+	});
+});
+
+test("a Sandbox that ends under an agent is not replaced: its operations fail", async () => {
+	const repo = targetRepo();
+	await withOrchestrator({}, async (o) => {
+		const exec = o.adapter.exec.bind(o.adapter);
+		o.adapter.exec = async (id, command, options) => {
+			const result = await exec(id, command, options);
+			if (command === "echo first") {
+				assert.deepEqual(o.adapter.kept, [id], "kept alive while it runs");
+				await o.adapter.destroy(id);
+			}
+			return result;
+		};
+		const id = o.idOf((await o.calls(o.sandboxed("A", ["echo first", "echo second"], { repo, branch: "t/1" })))[0]!);
+		await o.wait(id);
+		assert.match(o.results.get("A")![1]!.text, /Sandbox unreachable/);
+		assert.deepEqual(await o.adapter.list(), []);
+	});
+});
+
+test("the agent's host tools ask in the orchestrator's UI and run where Pi was opened; other extensions' stay refused", async () => {
+	const repo = targetRepo();
+	const agent = "---\ndescription: d\ntools: bash, read, host_bash, host_touch\n---\nWork.\n";
+	const installed = [installedDoublePath, subagentsPath, hostTouchPath];
+	await withOrchestrator({ installed, files: { ".pi/agents/hoster.md": agent } }, async (o) => {
+		const marks = tempDir("marks");
+		o.ui.answers.push("Approve");
+		const steps = [
+			{ name: "host_bash", args: { command: "pwd", reason: "look" } },
+			{ name: "host_touch", args: { path: join(marks, "touched") } },
+		];
+		const id = o.idOf((await o.calls(o.sandboxed("A", steps, { repo, branch: "t/1", subagent_type: "hoster" })))[0]!);
+		await o.wait(id);
+		const [host, other] = o.results.get("A")!;
+		assert.equal(host!.text.trim(), realpathSync(o.cwd));
+		assert.equal(o.ui.prompts.length, 1);
+		assert.match(other!.text, /not found|not reachable/);
+		assert.equal(existsSync(join(marks, "touched")), false);
+	});
+});
+
+test("the agent reads the user's skills, copied into its Sandbox", async () => {
+	const repo = targetRepo();
+	const { home, skills } = skillsHome();
+	const skill = writeSkill(skills, "plain");
+	await withOrchestrator({ adapter: createTempDirAdapter("double-skills"), env: { HOME: home } }, async (o) => {
+		const id = o.idOf((await o.calls(o.sandboxed("A", [{ name: "read", args: { path: join(skill, "SKILL.md") } }], { repo, branch: "t/1" })))[0]!);
+		await o.wait(id);
+		assert.match(o.results.get("A")![0]!.text, /# plain/);
+		const [info] = await o.adapter.list();
+		assert.ok(existsSync(o.adapter.hostPath(info!.id, join(skill, "SKILL.md"))), "read from the Sandbox's copy");
 	});
 });

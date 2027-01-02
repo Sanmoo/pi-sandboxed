@@ -39,6 +39,7 @@ export interface SubagentsHandle {
 	getRecord(id: string): SubagentsRecord | undefined;
 	listAgents(): SubagentsRecord[];
 	abort(id: string): boolean;
+	registerWorkspaceProvider(provider: { prepare(): Promise<undefined> }): () => void;
 }
 
 export const textOf = (content: string | { type: string; text?: string }[]) =>

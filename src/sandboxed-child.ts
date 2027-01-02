@@ -77,12 +77,16 @@ function setUp(pi: ExtensionAPI, ctx: ExtensionContext, anchor: string) {
 		return tool !== undefined && tool.promptGuidelines === marks.get(name);
 	};
 	const overridden = (name: string) =>
-		`another extension's \`${name}\` replaces the Sandbox's in this Sandboxed subagent, so it did not run: it would run on the host.`;
-	pi.on("tool_call", (event) => {
-		if (!REMOTE_BUILTINS.includes(event.toolName) || isOurs(event.toolName)) return undefined;
-		link()?.fail(overridden(event.toolName));
-		return { block: true, reason: overridden(event.toolName) };
+		`another extension's \`${name}\` replaces the Sandbox's in this Sandboxed subagent, so it would run on the host.`;
+	const replaced = () => REMOTE_BUILTINS.find((name) => pi.getAllTools().some((t) => t.name === name) && !isOurs(name));
+	// Every call is refused then, not only the replaced tool's: the other tools allowed are told by \`bash\`'s source.
+	pi.on("tool_call", () => {
+		const name = replaced();
+		if (!name) return undefined;
+		link()?.fail(overridden(name));
+		return { block: true, reason: `${overridden(name)} Nothing was run.` };
 	});
+	guardToolCalls(pi);
 
 	const sandbox = new SandboxConnection({}, {});
 	sandbox.follow(() => link()?.connection?.handle, agent?.repo, agent?.adapterName);
@@ -108,7 +112,6 @@ function setUp(pi: ExtensionAPI, ctx: ExtensionContext, anchor: string) {
 	});
 	registerTransfer(onHost, sandbox);
 	registerHostBash(onHost);
-	guardToolCalls(pi);
 
 	pi.on("before_agent_start", (_event, runCtx) => applyActiveTools(pi, runCtx));
 	pi.on("before_agent_start", () => {
@@ -144,8 +147,8 @@ function setUp(pi: ExtensionAPI, ctx: ExtensionContext, anchor: string) {
 
 	applyActiveTools(pi, ctx);
 	agent?.confirm((message) => pi.sendMessage({ customType: "pi-sbx", content: message, display: true }));
-	const replaced = REMOTE_BUILTINS.find((name) => pi.getAllTools().some((t) => t.name === name) && !isOurs(name));
-	if (replaced) agent?.fail(overridden(replaced));
+	const name = replaced();
+	if (name) agent?.fail(overridden(name));
 }
 
 /** What the context block adds for a Sandboxed subagent. */

@@ -195,6 +195,8 @@ class SandboxedAgent implements AgentLink {
 			return { cwd: this.anchor, dispose: () => this.dispose() };
 		} catch (error) {
 			await this.discard();
+			// The anchor may not have existed yet when a discard already under way looked for it.
+			this.removeAnchor();
 			throw new Error(failedStep ?? message(error), { cause: error });
 		}
 	}
