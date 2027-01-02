@@ -10,7 +10,6 @@ import { registerHostBash } from "./host-bash.ts";
 import { guardToolCalls } from "./host-namespaces.ts";
 import { mirrorPromptedPaths } from "./mirror.ts";
 import { parentSessionId, SandboxConnection, UNRESOLVED_ADAPTER, WORKSPACE } from "./sandbox.ts";
-import { syncCommits } from "./sync.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
 import { sandboxGrepTool } from "./tools/grep.ts";
@@ -38,7 +37,8 @@ export interface AgentLink {
 	started(): void;
 	/** Stops the agent for `cause`. */
 	fail(cause: string): void;
-	recordTurn(uncommitted: boolean | undefined): void;
+	/** Brings the turn's commits to the host. */
+	syncTurn(): Promise<void>;
 }
 
 // Shared between the module instances of the orchestrator and its children through `globalThis`.
@@ -138,12 +138,7 @@ function setUp(pi: ExtensionAPI, ctx: ExtensionContext, anchor: string) {
 		sandbox.setRunning(true);
 	});
 	pi.on("agent_settled", () => sandbox.setRunning(false));
-	pi.on("turn_end", async () => {
-		const current = link();
-		if (!current?.connection || sandbox.idleStopped) return;
-		const { uncommitted } = await syncCommits(sandbox, current.ctx, { repo: current.repo, prefix: current.id });
-		current.recordTurn(uncommitted);
-	});
+	pi.on("turn_end", () => link()?.syncTurn());
 	pi.on("user_bash", (_event, bashCtx) => {
 		const operations = bashOperations(sandbox, bashCtx);
 		return { operations: { exec: (command, _hostCwd, options) => operations.exec(command, WORKSPACE, options) } };

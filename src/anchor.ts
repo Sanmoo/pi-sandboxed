@@ -2,11 +2,12 @@
 // it holds only the instructions file Pi would read at the target repository's root, so nothing else of the target
 // (`.pi/` extensions, agents, settings) is ever loaded on the host. Its path is how the child finds its Sandbox.
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { NO_HOOKS } from "./checkout.ts";
+import { pidAlive } from "./registry.ts";
 
 const run = promisify(execFile);
 
@@ -63,6 +64,20 @@ export async function createAnchor(repo: string, commit: string): Promise<string
 	} catch (error) {
 		removeAnchor(anchor);
 		throw error;
+	}
+}
+
+/** Removes the anchors a `pi` that died left behind, told by the PID in their names. */
+export function removeDeadAnchors(): void {
+	let names: string[];
+	try {
+		names = readdirSync(anchorsDir());
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		const pid = Number(/^(\d+)-/.exec(name)?.[1]);
+		if (pid && !pidAlive(pid)) removeAnchor(join(anchorsDir(), name));
 	}
 }
 

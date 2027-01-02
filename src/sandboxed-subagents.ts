@@ -4,10 +4,10 @@
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Workspace, WorkspaceDisposeResult, WorkspaceProvider, WorkspacePrepareContext } from "@gotgenes/pi-subagents";
+import type { Workspace, WorkspaceDisposeOutcome, WorkspaceDisposeResult, WorkspaceProvider, WorkspacePrepareContext } from "@gotgenes/pi-subagents";
 import { type Static, Type } from "typebox";
 import type { SandboxAdapter } from "./adapter.ts";
-import { createAnchor, isAnchored, removeAnchor } from "./anchor.ts";
+import { createAnchor, isAnchored, removeAnchor, removeDeadAnchors } from "./anchor.ts";
 import { registerRootUi, serialized } from "./approval.ts";
 import { type CheckoutSource, checkoutSource, NO_HOOKS } from "./checkout.ts";
 import { readConfig } from "./config.ts";
@@ -18,6 +18,7 @@ import { deleteEntry, type RegistryEntry, updateEntry } from "./registry.ts";
 import { parentSessionId, SandboxConnection } from "./sandbox.ts";
 import { type AgentLink, agentLinks, confirmedChildren } from "./sandboxed-child.ts";
 import { openSandbox, type SetupLog } from "./setup.ts";
+import { type Leftover, type SyncResult, syncCommits } from "./sync.ts";
 import { hostPath } from "./transfer.ts";
 
 const TOOL = "sandbox_subagent";
@@ -44,6 +45,28 @@ interface Request {
 const run = promisify(execFile);
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** How long the last sync of an agent may take; its Sandbox is kept when it does not finish. */
+const LAST_SYNC_MS = 60_000;
+
+const LEFT: Record<Leftover, string> = { uncommitted: "uncommitted changes", detached: "commits outside a branch", stash: "a stash" };
+
+/** Whether destroying the Sandbox would lose nothing; what a sync could not find out counts as something to lose. */
+const nothingLeft = (sync: SyncResult) => sync.ok && sync.leftovers?.length === 0;
+
+const STOPPED = "the agent was stopped";
+
+/**
+ * Why an agent was interrupted, from its record's status and the outcome given to the workspace (spec #130,
+ * «Fim de vida»: neither is enough alone); undefined when it finished.
+ */
+function interruption(outcome: string, status: string | undefined): string | undefined {
+	// No record, or `completed` already: the session of an agent that asked and was never answered is released.
+	if (outcome === "completed" && (status === undefined || status === "running" || status === "completed")) return undefined;
+	if (status === "error" || outcome === "error") return "the agent failed with an error";
+	if (outcome === "aborted") return "the agent reached its turn limit";
+	return STOPPED;
+}
+
 /** Of a Sandboxed subagent's info lines, those the orchestrator's user sees; warnings and errors always pass. */
 const SHOWN = /^pi-sbx · (opening |ready in |image: building )/;
 
@@ -51,7 +74,8 @@ class SandboxedAgent implements AgentLink {
 	readonly id: string;
 	readonly hostCwd: string;
 	readonly ctx: ExtensionContext;
-	connection?: SandboxConnection;
+	/** The orchestrator's hold on the Sandbox. */
+	private held?: SandboxConnection;
 	confirmed = false;
 	private tell?: (message: string) => void;
 	private readonly request: Request;
@@ -69,6 +93,11 @@ class SandboxedAgent implements AgentLink {
 	private opening?: Promise<unknown>;
 	private ending?: Promise<void>;
 	private discarding?: Promise<void>;
+	/** What the last turn's sync found. */
+	private turn?: SyncResult;
+	/** The syncs, one at a time: a turn's and the last one use the same files in the Sandbox. */
+	private syncs: Promise<unknown> = Promise.resolve();
+	private readonly deadline = new AbortController();
 
 	constructor(id: string, request: Request, service: SubagentsService, orchestrator: ExtensionContext) {
 		this.id = id;
@@ -114,6 +143,11 @@ class SandboxedAgent implements AgentLink {
 		return this.request.profile.adapterName;
 	}
 
+	/** What the agent's session reaches the Sandbox through: nothing once its life is ending. */
+	get connection() {
+		return this.ending ? undefined : this.held;
+	}
+
 	confirm(tell: (message: string) => void) {
 		this.confirmed = true;
 		this.tell = tell;
@@ -130,8 +164,21 @@ class SandboxedAgent implements AgentLink {
 		this.service.abort(this.id);
 	}
 
-	recordTurn(uncommitted: boolean | undefined) {
-		if (this.connection?.handle) this.writeEntry((entry) => (entry.uncommitted = uncommitted));
+	async syncTurn() {
+		// An idle-stopped Sandbox had nothing reach it: nothing to sync, and no reason to resume it.
+		if (this.closed || !this.connection?.handle || this.connection.idleStopped) return;
+		await this.sync((result) => (this.turn = result));
+	}
+
+	private sync(done: (result: SyncResult) => void = () => {}): Promise<SyncResult> {
+		const next = this.syncs.then(async () => {
+			const result = await syncCommits(this.held!, this.ctx, { repo: this.request.repo, prefix: this.id, signal: this.deadline.signal });
+			if (result.uncommitted !== undefined) this.writeEntry((entry) => (entry.uncommitted = result.uncommitted));
+			done(result);
+			return result;
+		});
+		this.syncs = next.catch(() => {});
+		return next;
 	}
 
 	private log(line: string, type: "info" | "warning" | "error" = "info") {
@@ -182,7 +229,7 @@ class SandboxedAgent implements AgentLink {
 			});
 			this.checkWanted();
 			const connection = new SandboxConnection({}, {}, undefined, (notice) => this.tell?.(notice));
-			connection.hold(this.ctx, {
+			connection.holdForAgent(this.ctx, {
 				adapterName: profile.adapterName,
 				profile: profile.name,
 				adapter: profile.adapter,
@@ -190,9 +237,9 @@ class SandboxedAgent implements AgentLink {
 				id,
 				optionalClis,
 			});
-			this.connection = connection;
+			this.held = connection;
 			this.writeEntry((entry) => delete entry.agent!.opening);
-			return { cwd: this.anchor, dispose: () => this.dispose() };
+			return { cwd: this.anchor, dispose: (outcome) => this.dispose(outcome) };
 		} catch (error) {
 			await this.discard();
 			// The anchor may not have existed yet when a discard already under way looked for it.
@@ -202,19 +249,21 @@ class SandboxedAgent implements AgentLink {
 	}
 
 	/** pi-subagents' notice that the agent is over: it must answer at once and never throw. */
-	private dispose(): WorkspaceDisposeResult | undefined {
+	private dispose({ status }: WorkspaceDisposeOutcome): WorkspaceDisposeResult | undefined {
+		let why: string | undefined = STOPPED;
 		let resultAddendum: string | undefined;
 		try {
-			resultAddendum = this.report();
+			why = interruption(status, this.service.getRecord(this.id)?.status);
+			resultAddendum = this.report(why);
 		} catch (error) {
 			this.log(`pi-sbx · could not report the agent's commits: ${message(error)}`, "warning");
 		}
-		void this.end();
+		void this.end(why);
 		return resultAddendum === undefined ? undefined : { resultAddendum };
 	}
 
-	/** What the agent's result says: where its commits are and what became of its Sandbox. */
-	private report(): string {
+	/** What the agent's result says, from what its turns found: where its commits are and what becomes of its Sandbox. */
+	private report(why: string | undefined): string {
 		const lines = this.cause ? [`The agent was stopped: ${this.cause}`] : [];
 		if (this.hasStarted) {
 			const prefix = `refs/sbx/${this.id}/`;
@@ -223,33 +272,64 @@ class SandboxedAgent implements AgentLink {
 				encoding: "utf8",
 			}).trim();
 			lines.push(refs ? `Commits on the host, in ${this.request.repo}:\n${refs}` : `No new commit reached the host (${prefix} is empty).`);
-			lines.push(`Its Sandbox is stopped and kept: ${this.adapterName} ${this.sandboxId} (see \`pi-sbx list\`).`);
+			if (why) lines.push("These refs may still advance.");
+			const reasons = [
+				why,
+				this.turn && !this.turn.ok ? "the last sync failed" : undefined,
+				...(this.turn?.leftovers ?? []).map((left) => LEFT[left]),
+			].filter(Boolean);
+			const sandbox = `${this.adapterName} ${this.sandboxId}`;
+			if (reasons.length) {
+				lines.push(`Its Sandbox is stopped and kept, ${sandbox} (see \`pi-sbx list\`): ${reasons.join(", ")}.`, `continue: "${this.id}"`);
+			} else lines.push(`Its Sandbox, ${sandbox}, holds nothing else: it is deleted, unless the last sync finds something to save.`);
 		}
 		return lines.length ? `\n\n---\n${lines.join("\n")}` : "";
 	}
 
-	/** The one end of the agent's Sandbox and anchor, whoever asks first. */
-	end(): Promise<void> {
+	/** The orchestrator is closing. */
+	close(): Promise<void> {
 		this.closed = true;
-		return (this.ending ??= this.finish().catch((error) => this.log(`pi-sbx · could not end the agent's Sandbox: ${message(error)}`, "warning")));
+		// A running agent stops operating in the Sandbox before the last sync.
+		if (this.held && !this.ending && this.service.getRecord(this.id)?.status === "running") this.service.abort(this.id);
+		const status = this.service.getRecord(this.id)?.status;
+		// Gone from the registry without a notice: nothing says it finished.
+		return this.end(status === undefined ? STOPPED : interruption("completed", status));
 	}
 
-	private async finish() {
-		if (!this.connection) {
+	/** The one end of the agent's Sandbox and anchor, whoever asks first; `why` it was interrupted, if it was. */
+	end(why: string | undefined): Promise<void> {
+		this.closed = true;
+		return (this.ending ??= this.finish(why).catch((error) => this.log(`pi-sbx · could not end the agent's Sandbox: ${message(error)}`, "warning")));
+	}
+
+	private async finish(why: string | undefined) {
+		if (!this.held) {
 			// Still opening. An image build is not waited for (nothing is created after it); a create in flight is.
 			if (this.creating && this.sandboxId === undefined) await this.opening;
 			return this.discard();
 		}
 		// It never ran: nothing of its own is in the Sandbox.
 		if (!this.hasStarted) return this.discard();
-		await this.connection.stop(this.ctx, (line) => this.log(line, "warning"));
+		const timer = setTimeout(() => this.deadline.abort(), LAST_SYNC_MS);
+		// A sync that cannot even run leaves the Sandbox to be stopped and kept, like a failed one.
+		const last = await this.sync()
+			.catch((): SyncResult => ({ ok: false, moved: [] }))
+			.finally(() => clearTimeout(timer));
+		if (this.deadline.signal.aborted) this.log(`pi-sbx · the last sync did not finish in ${LAST_SYNC_MS / 1000}s`, "warning");
+		const clean = !this.turn || nothingLeft(this.turn);
+		if (!why && clean) {
+			if (nothingLeft(last)) return this.discard();
+			// The agent's result said it would be deleted.
+			this.log(`pi-sbx · the agent's Sandbox is kept: the last sync ${last.ok ? "found something to save" : "failed"}`, "warning");
+		}
+		await this.held.stop(this.ctx, (line) => this.log(line, "warning"));
 		this.removeAnchor();
 	}
 
 	/** Destroys what this launch created. */
 	private discard(): Promise<void> {
 		return (this.discarding ??= (async () => {
-			await this.connection?.stop(this.ctx, (line) => this.log(line, "warning"));
+			await this.held?.stop(this.ctx, (line) => this.log(line, "warning"));
 			const { adapter, adapterName } = this.request.profile;
 			const id = this.sandboxId;
 			if (id !== undefined) {
@@ -402,6 +482,7 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 				} catch (error) {
 					throw new Error(`${TOOL} cannot give its agents a Sandbox: ${message(error)}`);
 				}
+				removeDeadAnchors();
 				const request = await prepareRequest(toolCtx, params, adapters);
 				if (closed || signal?.aborted) throw new Error("the launch was aborted; nothing was launched");
 				const id = service.spawn(params.subagent_type ?? "general-purpose", params.prompt, {
@@ -436,14 +517,21 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 		const { id } = data as { id: string };
 		const agent = agents.get(id);
 		const status = service?.getRecord(id)?.status;
-		if (agent?.connection && (status === "stopped" || status === "error")) void agent.end();
+		if (agent?.connection && (status === "stopped" || status === "error")) void agent.end(interruption(status, status));
 	};
 	pi.events.on("subagents:failed", ended);
 	pi.events.on("subagents:resumed", ended);
 
+	// Stopping a running agent while closing notifies the orchestrator, which would start a turn: its tools must not run.
+	pi.on("turn_start", (_event, ctx) => {
+		if (closed && agents.size) ctx.abort();
+	});
+
 	// Whichever extension Pi tells first, this waits for every Sandbox to be stopped, or destroyed if still opening.
 	pi.on("session_shutdown", async () => {
 		closed = true;
-		await Promise.all([...agents.values()].map((agent) => agent.end()));
+		// Queued ones first: stopping a running one frees its slot.
+		for (const agent of agents.values()) if (service?.getRecord(agent.id)?.status === "queued") service.abort(agent.id);
+		await Promise.all([...agents.values()].map((agent) => agent.close()));
 	});
 }

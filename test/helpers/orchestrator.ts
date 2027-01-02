@@ -13,8 +13,8 @@ export const subagentsPath = fileURLToPath(new URL("../../node_modules/@gotgenes
 
 export type ToolResult = { text: string; isError: boolean };
 type Call = { name: string; args: Record<string, unknown> };
-/** One child tool call, or a bash command. */
-type Step = string | Call;
+/** One child tool call, a bash command, or a model response that fails. */
+type Step = string | Call | { error: string };
 
 export interface OrchestratorOptions extends Partial<Pick<Seam1Options, "files" | "ui">> {
 	/** The pi-sbx user config; `adapter` defaults to the double. */
@@ -68,7 +68,7 @@ export async function orchestrate(options: OrchestratorOptions = {}) {
 	let pending: Call[] | undefined;
 	let answered: ToolResult[] | undefined;
 
-	const toCall = (step: Step): Call => (typeof step === "string" ? { name: "bash", args: { command: step } } : step);
+	const toCall = (step: string | Call): Call => (typeof step === "string" ? { name: "bash", args: { command: step } } : step);
 	const step: FauxResponseStep = (context) => {
 		const first = context.messages.find((m) => m.role === "user");
 		const name = /task:([\w-]+)/.exec(first ? textOf(first.content) : "")?.[1];
@@ -97,6 +97,7 @@ export async function orchestrate(options: OrchestratorOptions = {}) {
 		);
 		const next = children.get(name)?.[toolResults.length];
 		if (next === undefined) return fauxAssistantMessage(fauxText(`${name} done`));
+		if (typeof next !== "string" && "error" in next) return fauxAssistantMessage(fauxText(""), { stopReason: "error", errorMessage: next.error });
 		const call = toCall(next);
 		return fauxAssistantMessage(fauxToolCall(call.name, call.args as never), { stopReason: "toolUse" });
 	};
@@ -190,7 +191,8 @@ export function targetRepo(files: Record<string, string> = { README: "target\n" 
 	git(repo, "init", "-q", "-b", "main");
 	git(repo, "config", "user.name", "t");
 	git(repo, "config", "user.email", "t@t");
-	for (const [path, content] of Object.entries(files)) writeFileSync(join(repo, path), content);
+	// Pi's docs are mirrored at their host path: in a checkout under /workspace that falls inside the double's /workspace.
+	for (const [path, content] of Object.entries({ ".gitignore": "/node_modules/\n/.worktrees/\n", ...files })) writeFileSync(join(repo, path), content);
 	git(repo, "add", "-A");
 	git(repo, "commit", "-qm", "init");
 	git(repo, "branch", "t/1");

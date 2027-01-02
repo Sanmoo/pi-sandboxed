@@ -57,7 +57,7 @@ What a Sandbox has cost over its whole life (running and stopped, across every s
 _Avoid_: credits, billing, spend
 
 **Resumable Sandbox**:
-A stopped Sandbox that a session not open now would still reattach when resumed.
+A stopped Sandbox that a session not open now would still reattach when resumed, or that a new Sandboxed subagent can still continue.
 _Avoid_: suspended, paused, idle (an Idle stop leaves the session open, and that Sandbox is in use)
 
 **Orphaned Sandbox**:

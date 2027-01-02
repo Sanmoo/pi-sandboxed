@@ -66,7 +66,6 @@ test("with a sandbox_subagent queued, a foreground subagent runs on the host; sa
 		await o.wait(a, b);
 		assert.equal(git(repo, "show", `refs/sbx/${a}/t/1:quem`), "A");
 		assert.equal(git(repo, "show", `refs/sbx/${b}/t/2:quem`), "B");
-		assert.equal((await o.adapter.list()).length, 2);
 	});
 });
 
@@ -93,7 +92,6 @@ test("a sandbox_subagent launched after a local subagent ended, its session clos
 		const [result] = await o.wait(id);
 		assert.match(result!.text, /refs\/sbx/);
 		assert.equal(git(repo, "show", `refs/sbx/${id}/t/1:quem`), "B");
-		assert.equal((await o.adapter.list()).length, 2);
 	});
 });
 
@@ -298,7 +296,7 @@ test("a finished agent leaves its Sandbox stopped and Resumable, listed with its
 	const repo = targetRepo();
 	const worktrees = git(repo, "worktree", "list");
 	await withOrchestrator({}, async (o) => {
-		const id = await launch(o, "A", [commit("A")], repo);
+		const id = await launch(o, "A", [commit("A"), "echo loose > loose"], repo);
 		await o.wait(id);
 		await o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0, "the end of the agent's life");
 		assert.equal(git(repo, "worktree", "list"), worktrees);
@@ -339,8 +337,8 @@ test("an entry still opening whose pi is gone is Orphaned; one left running by a
 test("closing a finished agent's session reaches no Sandbox", async () => {
 	const repo = targetRepo();
 	await withOrchestrator({}, async (o) => {
-		await o.wait(await launch(o, "A", [commit("A")], repo));
-		await o.until(async () => (await o.states())[0] === "stopped", "the Sandbox to stop");
+		await o.wait(await launch(o, "A", ["echo loose > loose"], repo));
+		await o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0, "the Sandbox to stop");
 		const operations: string[] = [];
 		for (const name of ["exec", "send", "receive", "stop", "resume", "destroy"] as const) {
 			const original = o.adapter[name].bind(o.adapter) as (...args: unknown[]) => unknown;

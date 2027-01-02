@@ -102,6 +102,8 @@ export class SandboxConnection {
 	repo?: string;
 	/** Only the root session owns (and stops) its Sandbox; children only borrow it. */
 	private owned = false;
+	/** Held for a Sandboxed subagent, whose registry entry names no session. */
+	private forAgent = false;
 	/** Ends the adapter's keepAlive of the root's Sandbox. */
 	private release?: () => void;
 	/** The root's Sandbox setup failed: the session is shutting down and must not run anything. */
@@ -166,7 +168,8 @@ export class SandboxConnection {
 	 * Holds a Sandboxed subagent's Sandbox for its Orchestrator session: kept alive and idle-stopped like a root's,
 	 * never replaced, and stopped only by `stop`.
 	 */
-	hold(ctx: ExtensionContext, sandbox: SandboxHandle): void {
+	holdForAgent(ctx: ExtensionContext, sandbox: SandboxHandle): void {
+		this.forAgent = true;
 		this.owned = true;
 		this.sandbox = sandbox;
 		this.adapterName = sandbox.adapterName;
@@ -314,7 +317,7 @@ export class SandboxConnection {
 
 	/** After a turn of the root: whether it left uncommitted changes in the Sandbox (undefined: unknown). */
 	recordTurn(ctx: ExtensionContext, uncommitted: boolean | undefined): void {
-		if (this.owned && this.sandbox) this.register(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
+		if (this.owned && !this.forAgent && this.sandbox) this.register(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
 	}
 
 	private keepAlive(ctx: ExtensionContext, sandbox: SandboxHandle) {

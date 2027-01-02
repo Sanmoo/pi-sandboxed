@@ -49,18 +49,27 @@ const remotesNow = "git for-each-ref --format='%(objectname) %(refname)' refs/re
 
 // Lists the branches that moved since their sync baseline (`refs/pi-sbx/synced/<branch>`, set by the checkout copy)
 // and bundles those with commits the host lacks. A change in remote-tracking refs means the turn pushed; `uncommitted`
-// feeds the ownership registry (ADR-0010).
+// feeds the ownership registry (ADR-0010). A git command that fails counts as something left, and the `left` lines
+// are complete only with `checked`.
 const REPORT = `
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 rm -f ${BUNDLE}
-[ -z "$(git status --porcelain)" ] || { echo uncommitted; echo "left uncommitted"; }
+status="status --porcelain --untracked-files=normal --ignore-submodules=none"
+changes=$(git $status) && [ -z "$changes" ] || { echo uncommitted; echo "left uncommitted"; }
 ! git rev-parse -q --verify refs/stash >/dev/null || echo "left stash"
-# Other worktrees, ignored directories included; without optional locks, as agents may be working in them.
-while read -r key tree; do
-	[ "$key" = worktree ] && [ -d "$tree" ] || continue
-	[ "$tree" -ef . ] || { changes=$(git --no-optional-locks -C "$tree" status --porcelain) && [ -z "$changes" ]; } || echo "left uncommitted"
-	head=$(git -C "$tree" rev-parse -q --verify HEAD) && [ -z "$(git for-each-ref --count=1 --contains "$head" refs/heads)" ] && echo "left detached"
-done < <(git worktree list --porcelain)
+# Other worktrees, ignored directories included, and the HEAD even of one whose directory is gone; without optional
+# locks, as agents may be working in them.
+trees=$(git worktree list --porcelain) || echo "left uncommitted"
+while read -r key value; do
+	case $key in
+		worktree)
+			[ ! -d "$value" ] || [ "$value" -ef . ] || { changes=$(git --no-optional-locks -C "$value" $status) && [ -z "$changes" ]; } || echo "left uncommitted" ;;
+		HEAD)
+			# All zeros: a branch with no commit yet.
+			[ -z "\${value//0/}" ] || [ -n "$(git for-each-ref --count=1 --contains "$value" refs/heads)" ] || echo "left detached" ;;
+	esac
+done <<<"$trees"
+echo checked
 [ "$(${remotesNow})" = "$(cat ${REMOTES} 2>/dev/null)" ] || echo pushed
 new=()
 while read -r sha branch; do
@@ -85,7 +94,9 @@ export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionCont
 	try {
 		const report = (await script(REPORT)).split("\n");
 		result.uncommitted = report.includes("uncommitted");
-		result.leftovers = (["uncommitted", "detached", "stash"] as const).filter((left) => report.includes(`left ${left}`));
+		if (report.includes("checked")) {
+			result.leftovers = (["uncommitted", "detached", "stash"] as const).filter((left) => report.includes(`left ${left}`));
+		}
 		sandbox.recordTurn(ctx, result.uncommitted);
 		const moved = await movedBranches(report);
 		const pushed = report.includes("pushed");
