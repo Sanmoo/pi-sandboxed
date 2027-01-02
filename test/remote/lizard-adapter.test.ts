@@ -214,7 +214,8 @@ if (!key || !projectId) {
 			await files.writeFile("/workspace/a.txt", "edited\n");
 			assert.equal(await run("cat note.txt a.txt; stat -c %U note.txt a.txt"), "writtenedited\nnode\nnode\n");
 			await assert.rejects(files.writeFile("/etc/x", "no"), /Permission denied/);
-			assert.equal(await run("find /etc /tmp -name '.pi-sbx-write-*'"), "");
+			// find exits 1 on the directories node cannot read (/etc/ssl/private).
+			assert.equal(await run("find /etc /tmp -name '.pi-sbx-write-*' 2>/dev/null || true"), "");
 			assert.equal(await run("git add . && git commit -qm second && git log -1 --format=%an"), "Test User\n");
 
 			await adapter.send(id, spawn("tar", ["-c", "-C", "/", "-f", "-", relative("/", skill)]).stdout, "/");
