@@ -85,7 +85,7 @@ function interruption(outcome: string, status: string | undefined): string | und
 }
 
 /** Of a Sandboxed subagent's info lines, those the orchestrator's user sees; warnings and errors always pass. */
-const SHOWN = /^pi-sbx · (opening |ready in |image: building )/;
+const SHOWN = /^pi-sbx · (opening |ready in |image: (building|waiting) )/;
 
 class SandboxedAgent implements AgentLink {
 	readonly id: string;
@@ -581,7 +581,8 @@ async function prepareRequest(ctx: ExtensionContext, params: Params, adapters: R
 	if (!commit) throw new Error(`"from": ${from} is not a commit of ${repo}`);
 	const refs: Record<string, string> = {};
 	for (const ref of params.refs ?? []) {
-		const sha = await commitOf(`refs/heads/${ref}`);
+		// `rev-parse` alone takes `main~0`; `show-ref --verify` takes only the name of a branch.
+		const sha = await git(repo, "show-ref", "--verify", "--hash", "--", `refs/heads/${ref}`).catch(() => undefined);
 		if (!sha) throw new Error(`"refs": ${ref} is not a local branch of ${repo}`);
 		refs[ref] = sha;
 	}

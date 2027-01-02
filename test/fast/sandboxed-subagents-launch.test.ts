@@ -195,6 +195,9 @@ test("a request that cannot work is refused with the cause, creating nothing", a
 	await withOrchestrator({}, async (o) => {
 		await refused(o, { repo: tempDir("plain") }, /not a git checkout/);
 		await refused(o, { repo, refs: ["nope"] }, /nope is not a local branch/);
+		// A revision of a branch is not a branch: git would refuse it only once the Sandbox exists.
+		await refused(o, { repo, refs: ["main~0"] }, /main~0 is not a local branch/);
+		await refused(o, { repo, refs: ["main@{0}"] }, /main@\{0\} is not a local branch/);
 		await refused(o, { repo, profile: "nope" }, /profile "nope" not found/);
 		await refused(o, { repo: github }, /no GitHub token for acme\/widget/);
 		await refused(o, { repo, subagent_type: "general-purpose", thinking: "huge" }, /thinking/i);
@@ -371,6 +374,22 @@ test("the agent's messages reach the orchestrator's UI under its description, an
 			own.filter((n) => n.type === "info").map((n) => n.message.replace(/ in [\d.]+s$|double:\w+|for .*…$/g, "")),
 			["[agent A] pi-sbx · opening a Sandbox ", "[agent A] pi-sbx · image: building ", "[agent A] pi-sbx · ready"],
 		);
+	});
+});
+
+test("an agent waiting for another's image build says so", async () => {
+	const repo = targetRepo();
+	await withOrchestrator({}, async (o) => {
+		const release = Promise.withResolvers<void>();
+		const ensureImage = o.adapter.ensureImage.bind(o.adapter);
+		o.adapter.ensureImage = async (...args) => {
+			await release.promise;
+			return ensureImage(...args);
+		};
+		const ids = (await o.calls(o.sandboxed("A", [], { repo, branch: "t/1" }), o.sandboxed("B", [], { repo, branch: "t/1" }))).map(o.idOf);
+		await o.until(() => o.ui.notifications.some((n) => /^\[agent [AB]\] pi-sbx · image: waiting for another open/.test(n.message)), "the waiter's line");
+		release.resolve();
+		await o.wait(...ids);
 	});
 });
 
