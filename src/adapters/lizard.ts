@@ -379,8 +379,8 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			const name = `${snapshotPrefix}${key.replace(/^[0-9a-f]{64}/, (hash) => hash.slice(0, SNAPSHOT_HASH_CHARS))}-${region}`;
 			if (!rebuild) {
 				const ready = (await client.listSnapshots(projectId)).filter((s) => s.name === name && s.status === "ready").sort((a, b) => a.createdAt - b.createdAt);
-				// shortcut: a snapshot another session is still taking is taken again instead of awaited; wait for it if
-				// concurrent first sessions on one Environment key become common.
+				// shortcut: a snapshot another process is still taking is taken again instead of awaited (openSandbox shares
+				// builds only within a process); wait for it if concurrent first sessions in separate processes become common.
 				if (ready.length) return ready.at(-1)!.id;
 			}
 
