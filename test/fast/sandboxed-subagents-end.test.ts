@@ -1,7 +1,7 @@
 // The end of a Sandboxed subagent's life (#137): its Sandbox is deleted only when nothing would be lost.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { list } from "../../src/list.ts";
@@ -139,6 +139,29 @@ test("a finished agent whose last turn's sync failed has its Sandbox kept for th
 		failing = false;
 		assert.match(result!.text, /the last sync failed/);
 		await kept(o);
+	});
+});
+
+test("with `repo` removed while the agent runs, the result says the Sandbox is kept, why and how to continue, and `continue` is refused", async () => {
+	const repo = targetRepo();
+	await withOrchestrator({}, async (o) => {
+		const marks = tempDir("marks");
+		const wait = `touch ${marks}/running && while [ ! -e ${marks}/go ]; do sleep 0.05; done`;
+		const id = await launch(o, "A", [`${commit("A")} && ${wait}`], repo);
+		await o.until(() => existsSync(join(marks, "running")), "the command to run");
+		rmSync(repo, { recursive: true, force: true });
+		writeFileSync(join(marks, "go"), "");
+		const [result] = await o.wait(id);
+		assert.ok(result!.text.includes(`the repository ${repo} is gone`), result!.text);
+		assert.match(result!.text, /stopped and kept/);
+		assert.ok(result!.text.includes(`continue: "${id}"`), result!.text);
+		await kept(o);
+		const again = await o.call("sandbox_subagent", { continue: id, prompt: "task:B", description: "b" });
+		assert.equal(again.isError, true, again.text);
+		assert.ok(again.text.includes(repo), again.text);
+		assert.match(again.text, /not a git checkout any more/);
+		assert.equal(o.service.listAgents().length, 1, "nothing was launched");
+		assert.deepEqual(await o.states(), ["stopped"]);
 	});
 });
 

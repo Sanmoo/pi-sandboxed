@@ -384,16 +384,15 @@ class SandboxedAgent implements AgentLink {
 		const lines = this.cause ? [`The agent was stopped: ${this.cause}`] : [];
 		if (this.hasStarted) {
 			const prefix = `refs/sbx/${this.prefix}/`;
-			const refs = execFileSync("git", [...NO_HOOKS, "for-each-ref", "--format=%(refname) %(objectname:short)", prefix], {
-				cwd: this.request.repo,
-				encoding: "utf8",
-			}).trim();
-			lines.push(refs ? `Commits on the host, in ${this.request.repo}:\n${refs}` : `No new commit reached the host (${prefix} is empty).`);
-			if (why) lines.push("These refs may still advance.");
+			const refs = hostRefs(this.request.repo, this.prefix);
+			if (refs === undefined) lines.push(`${this.request.repo} is gone, or is not a git checkout any more: no commit can reach it.`);
+			else lines.push(refs ? `Commits on the host, in ${this.request.repo}:\n${refs}` : `No new commit reached the host (${prefix} is empty).`);
+			if (why && refs !== undefined) lines.push("These refs may still advance.");
 			const files = outboxReport(this.prefix);
 			if (files) lines.push(files);
 			const reasons = [
 				why,
+				refs === undefined ? `the repository ${this.request.repo} is gone` : undefined,
 				this.turn && !this.turn.ok ? "the last sync failed" : undefined,
 				this.turn?.outbox !== undefined ? `the Outbox could not be brought to the host (${printable(this.turn.outbox)})` : undefined,
 				...(this.turn?.leftovers ?? []).map((left) => LEFT[left]),
@@ -607,6 +606,9 @@ async function prepareContinue(
 	const { branch, ids } = agent;
 	if (pidAlive(entry.pid)) throw new Error(`Sandbox ${sandboxId} is in use by agent "${agent.description}" (pi PID ${entry.pid})`);
 	if (agent.opening) throw new Error(`Sandbox ${sandboxId} cannot be continued: its first opening did not finish, so code or dependencies may be missing`);
+	await git(repo, "rev-parse", "--git-dir").catch(() => {
+		throw new Error(`${repo}, the repository of Sandbox ${sandboxId}, is gone or is not a git checkout any more: nothing was launched`);
+	});
 	const files = await resolveFiles(ctx, params.files ?? []);
 	const profile = resolveProfile(repo, agent.profile === undefined ? { adapter: adapterName } : { profile: agent.profile }, adapters);
 	if (profile.adapterName !== adapterName) {
@@ -619,14 +621,28 @@ async function prepareContinue(
 	return { description: params.description, repo, branch, commit: brought ?? agent.commit, refs: {}, profile, files, pack, kept: { sandboxId, agent } };
 }
 
+/** The refs under `refs/sbx/<prefix>/` of `repo`, one per line; undefined when it cannot be read. */
+function hostRefs(repo: string, prefix: string): string | undefined {
+	try {
+		return execFileSync("git", [...NO_HOOKS, "for-each-ref", "--format=%(refname) %(objectname:short)", `refs/sbx/${prefix}/`], {
+			cwd: repo,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+	} catch {
+		return undefined;
+	}
+}
+
 function goneError(repo: string, prefix: string, sandbox: string): Error {
-	const refs = execFileSync("git", [...NO_HOOKS, "for-each-ref", "--format=%(refname) %(objectname:short)", `refs/sbx/${prefix}/`], {
-		cwd: repo,
-		encoding: "utf8",
-	}).trim();
-	return new Error(
-		`Sandbox ${sandbox} no longer exists. ${refs ? `Its commits are in ${repo}:\n${refs}` : `No commit of it reached ${repo} (refs/sbx/${prefix}/ is empty).`}`,
-	);
+	const refs = hostRefs(repo, prefix);
+	const where =
+		refs === undefined
+			? `Its commits cannot be looked up: ${repo} is gone, or is not a git checkout any more.`
+			: refs
+				? `Its commits are in ${repo}:\n${refs}`
+				: `No commit of it reached ${repo} (refs/sbx/${prefix}/ is empty).`;
+	return new Error(`Sandbox ${sandbox} no longer exists. ${where}`);
 }
 
 export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<string, SandboxAdapter>) {
