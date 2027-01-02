@@ -9,7 +9,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { cacheDir, createFilesDir } from "./anchor.ts";
 import { escapeChar, escapeHidden } from "./approval.ts";
 import type { SandboxAccess } from "./sandbox.ts";
-import { unlessAborted } from "./sync.ts";
+import { unlessAborted } from "./wait.ts";
 import { remote } from "./tools/remote.ts";
 import { download, hostPath } from "./transfer.ts";
 

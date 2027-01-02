@@ -10,7 +10,8 @@ import { SandboxConnection } from "./sandbox.ts";
 import { type AgentLink, agentLinks } from "./sandboxed-child.ts";
 import { dropPack, hostRefs, type Launch } from "./sandboxed-launch.ts";
 import { errorMessage, openSandbox, type SetupLog, step } from "./setup.ts";
-import { syncCommits, type SyncResult, type Unsaved, within } from "./sync.ts";
+import { syncCommits, type SyncResult, type Unsaved } from "./sync.ts";
+import { within } from "./wait.ts";
 
 /** What this extension uses of pi-subagents' public service; taken from `globalThis`, never imported. */
 export interface SubagentsService {

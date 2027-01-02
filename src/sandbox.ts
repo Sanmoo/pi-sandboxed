@@ -13,7 +13,7 @@ import { repositoryRoot } from "./environment.ts";
 import { readEntry, type RegistryEntry, updateEntry } from "./registry.ts";
 import { type ProfileRequest, type ResolvedProfile, resolveProfile } from "./profile.ts";
 import { openSandbox, setupLog } from "./setup.ts";
-import { within } from "./sync.ts";
+import { within } from "./wait.ts";
 
 /** Where the checkout lives inside every Sandbox. */
 export const WORKSPACE = "/workspace";
