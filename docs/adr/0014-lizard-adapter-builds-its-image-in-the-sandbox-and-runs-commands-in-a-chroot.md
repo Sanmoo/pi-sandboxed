@@ -31,6 +31,12 @@ The rest of the interface fits:
 - **The root filesystem is at the fixed `/img/rootfs`, not `/img/<key>`.** Each snapshot holds one root filesystem, so a per-key path adds nothing.
 - **The snapshot name carries the identity.** It is `pi-sbx-<Environment key>-<region>`, the key's 64-character hash shortened to 24. The region enters the identity through that name, not through `environmentKey()`, which stays the same for every adapter.
 
+## Correction: pivot_root instead of chroot (#131)
+
+The runner no longer runs in a `chroot`. The kernel refuses `CLONE_NEWUSER` to a process whose root is not its mount namespace's root, so `unshare -U` and `bwrap --unshare-user` failed with `Operation not permitted`, while both work outside the `chroot` in the same Sandbox. Each start now runs the launcher under `unshare -m`: it makes the mounts private, `pivot_root`s into `/img/rootfs` and detaches the old root. This replaces the `chroot` wherever the text above says how commands run.
+
+The mounts on the root filesystem are made before, as before, and the snapshot does not change. The launcher, already loaded from the `base` template, detaches the old root with `umount2` and removes its directory itself, so the image needs neither `umount` nor `rmdir`.
+
 ## Measurements (2026-12-11)
 
 | What | Result |

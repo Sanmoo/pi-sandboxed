@@ -104,7 +104,7 @@ test("the trial's refusals name their cause; on the build, that the build Sandbo
 	await assert.rejects(adapter.create(image, undefined, "big"), /SANDBOX_SIZE_NOT_ALLOWED.*size big is not allowed/);
 });
 
-test("create restores the snapshot in small with the adapter's metadata and a 1 h deadline, then starts the runner in the chroot", async () => {
+test("create restores the snapshot in small with the adapter's metadata and a 1 h deadline, then starts the runner with the image as its root", async () => {
 	const { double, image, id, run } = await sandbox();
 	const [, [restore]] = called(double, "createSandbox") as [unknown, [object]];
 	assert.deepEqual(restore, {
@@ -118,13 +118,16 @@ test("create restores the snapshot in small with the adapter's metadata and a 1 
 	});
 	const commands = double.sandboxes.get(id)!.execs;
 	assert.deepEqual(commands, [START_RUNNER]);
-	// bwrap needs the chroot's root to be a mount point, bound before the mounts it must hold.
+	// pivot_root and bwrap need the root to be a mount point, bound before the mounts it must hold.
 	assert.match(START_RUNNER, /mountpoint -q \$R \|\| mount --bind \$R \$R\n(.*\n)*.*mount -t proc proc \$R\/proc/);
 	assert.match(START_RUNNER, /mount -t proc proc \$R\/proc/);
 	assert.match(START_RUNNER, /mount --rbind \/sys \$R\/sys/);
 	assert.match(START_RUNNER, /mount --rbind \/dev \$R\/dev/);
 	assert.match(START_RUNNER, /cp \/etc\/resolv.conf \$R\/etc\/resolv.conf/);
-	assert.match(START_RUNNER, /os\.chroot/);
+	// A chrooted process may not create user namespaces: the runner pivots into a mount namespace of its own.
+	assert.match(START_RUNNER, /unshare -m python3 /);
+	assert.match(START_RUNNER, /"pivot_root", "\.", "\.old"/);
+	assert.doesNotMatch(START_RUNNER, /chroot/);
 	assert.deepEqual(await run("pwd"), { exitCode: 0, out: `${double.hostPath(id, "/workspace")}\n` });
 });
 

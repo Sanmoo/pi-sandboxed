@@ -7,7 +7,7 @@
 // again; a Sandbox a test stopped itself stays stopped. Starts beyond the trial's rate are retried after a wait.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { SandboxAdapter } from "../../src/adapter.ts";
@@ -116,7 +116,7 @@ if (!key || !projectId) {
 
 	sandboxAdapterConformance(target);
 
-	test("lizard: the chroot's root is a mount point, after create and after resume (bwrap needs it)", { timeout: 20 * 60_000 }, async () => {
+	test("lizard: the root is a mount point, after create and after resume (bwrap needs it)", { timeout: 20 * 60_000 }, async () => {
 		const t = target();
 		try {
 			const env = BUILTIN_PYTHON_ENVIRONMENT;
@@ -130,6 +130,33 @@ if (!key || !projectId) {
 			await t.adapter.stop(id);
 			await t.adapter.resume(id);
 			assert.equal(await rootMounts(), "1\nok\n");
+		} finally {
+			await t.cleanup();
+		}
+	});
+
+	test("lizard: commands create user namespaces, after create and after resume, in an image without umount", { timeout: 20 * 60_000 }, async () => {
+		const t = target();
+		try {
+			const env = { dir: tempDir("userns-environment") };
+			writeFileSync(
+				join(env.dir, "Dockerfile"),
+				'FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y python3 bubblewrap && rm "$(command -v umount)"\n',
+			);
+			const id = await t.adapter.create(await t.adapter.ensureImage(env, environmentKey(env, "lizard"), () => {}));
+			const check = async () => {
+				let out = "";
+				const { exitCode } = await t.adapter.exec(
+					id,
+					"set -ex; ! command -v umount; test ! -e /.old; unshare -U true; bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true",
+					{ cwd: "/workspace", onData: (d) => (out += d) },
+				);
+				assert.equal(exitCode, 0, out);
+			};
+			await check();
+			await t.adapter.stop(id);
+			await t.adapter.resume(id);
+			await check();
 		} finally {
 			await t.cleanup();
 		}
