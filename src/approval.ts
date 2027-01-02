@@ -29,11 +29,19 @@ export function approvalUi(ctx: ExtensionContext): ExtensionUIContext | undefine
 	return ctx.hasUI ? ctx.ui : undefined;
 }
 
-/** Runs `dialogs` once the UI's earlier dialogs are done. */
-export function serialized<T>(ui: ExtensionUIContext, dialogs: () => Promise<T>): Promise<T> {
+/** Told when a session starts or stops waiting on a dialog in another's UI, which Pi reports to that one only. */
+export const dialogWaits = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:dialog-waits")] ??= new Map()) as Map<
+	string,
+	(waiting: boolean) => void
+>;
+
+/** Runs `dialogs` once the UI's earlier dialogs are done; `asking` is the session that waits for them. */
+export function serialized<T>(ui: ExtensionUIContext, dialogs: () => Promise<T>, asking?: ExtensionContext): Promise<T> {
+	const waits = asking && dialogWaits.get(asking.sessionManager.getSessionId());
+	waits?.(true);
 	const next = (dialogQueues.get(ui) ?? Promise.resolve()).then(dialogs);
 	dialogQueues.set(ui, next.catch(() => {}));
-	return next;
+	return waits ? next.finally(() => waits(false)) : next;
 }
 
 /** Who is asking, as the dialog names it. */

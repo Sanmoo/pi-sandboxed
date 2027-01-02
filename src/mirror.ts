@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { relative } from "node:path";
 import { type ExtensionContext, getDocsPath, getExamplesPath, getReadmePath, type Skill } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
-import type { SandboxConnection } from "./sandbox.ts";
+import type { SandboxAccess } from "./sandbox.ts";
 import { setupLog } from "./setup.ts";
 
 /**
@@ -47,7 +47,7 @@ function promptedPaths(systemPrompt: string, skills: Skill[]) {
  * sent many at once. A docs path missing on the host is warned about and skipped. Failures are warned about, never thrown.
  */
 export async function mirrorPromptedPaths(
-	sandbox: SandboxConnection,
+	sandbox: SandboxAccess,
 	ctx: ExtensionContext,
 	systemPrompt: string,
 	skills: Skill[],

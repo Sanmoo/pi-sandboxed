@@ -46,7 +46,8 @@ const freePort = async () => {
 const everyDouble: { shutdown(): void }[] = [];
 after(() => everyDouble.forEach((d) => d.shutdown()));
 
-export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2\n" } }: { build?: { exit: number; log: string } } = {}) {
+/** `user`: the image's USER, which the adapter's launcher hands the runner. */
+export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2\n" }, user = "" }: { build?: { exit: number; log: string }; user?: string } = {}) {
 	const sandboxes = new Map<string, MemorySandbox>();
 	const snapshots = new Map<string, LizardSnapshot>();
 	const calls: [method: string, input: unknown][] = [];
@@ -75,7 +76,7 @@ export function lizardMemoryDouble({ build = { exit: 0, log: "step 1/2\nstep 2/2
 	const startRunner = async (found: MemorySandbox) => {
 		found.runnerPort = await freePort();
 		found.runner = spawn("python3", ["-I", RUNNER_SOURCE], {
-			env: { PATH: process.env.PATH, PI_SBX_RUNNER_PORT: String(found.runnerPort), PI_SBX_RUNNER_HOOKS_PORT: String(await freePort()) },
+			env: { PATH: process.env.PATH, PI_SBX_RUNNER_PORT: String(found.runnerPort), PI_SBX_RUNNER_HOOKS_PORT: String(await freePort()), PI_SBX_RUNNER_USER: user },
 			stdio: ["ignore", "inherit", "inherit"],
 			detached: true,
 		});

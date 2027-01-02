@@ -13,14 +13,14 @@ import {
 	type ReadOperations,
 	type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
-import { type SandboxConnection, WORKSPACE } from "../sandbox.ts";
+import { type SandboxAccess, WORKSPACE } from "../sandbox.ts";
 import { quotedFromRoot, type Remote, remote } from "./remote.ts";
 
 type Definition = { execute: (...args: any[]) => Promise<any> };
 
 /** A built-in tool whose operations go to the Sandbox; per call, so each call tracks its own reachability. */
 function overBuiltin<O, D extends Definition>(
-	sandbox: SandboxConnection,
+	sandbox: SandboxAccess,
 	create: (cwd: string, options?: { operations?: O }) => D,
 	operations: (r: Remote) => O,
 ): D {
@@ -63,7 +63,7 @@ function imageMimeType(head: Buffer) {
 	return null;
 }
 
-export function sandboxReadTool(sandbox: SandboxConnection) {
+export function sandboxReadTool(sandbox: SandboxAccess) {
 	return overBuiltin(sandbox, createReadToolDefinition, (r): ReadOperations => {
 		// The sniff and the read share one transfer.
 		let cached: { path: string; content: Promise<Buffer> } | undefined;
@@ -79,7 +79,7 @@ export function sandboxReadTool(sandbox: SandboxConnection) {
 	});
 }
 
-export function sandboxWriteTool(sandbox: SandboxConnection) {
+export function sandboxWriteTool(sandbox: SandboxAccess) {
 	return overBuiltin(
 		sandbox,
 		createWriteToolDefinition,
@@ -93,7 +93,7 @@ export function sandboxWriteTool(sandbox: SandboxConnection) {
 	);
 }
 
-export function sandboxEditTool(sandbox: SandboxConnection) {
+export function sandboxEditTool(sandbox: SandboxAccess) {
 	const tool = overBuiltin(
 		sandbox,
 		createEditToolDefinition,
@@ -112,7 +112,7 @@ export function sandboxEditTool(sandbox: SandboxConnection) {
 	} satisfies typeof tool;
 }
 
-export function sandboxLsTool(sandbox: SandboxConnection) {
+export function sandboxLsTool(sandbox: SandboxAccess) {
 	return overBuiltin(sandbox, createLsToolDefinition, (r): LsOperations => {
 		// readdir learns every entry's type in one command; Pi then stats each entry, answered from here.
 		const directories = new Map<string, boolean>();
@@ -153,7 +153,7 @@ const LIST_FILES = [
 	"else find . -mindepth 1 \\( -name .git -o -name node_modules \\) -prune -o -print0; fi",
 ].join(" ");
 
-export function sandboxFindTool(sandbox: SandboxConnection) {
+export function sandboxFindTool(sandbox: SandboxAccess) {
 	return overBuiltin(
 		sandbox,
 		createFindToolDefinition,

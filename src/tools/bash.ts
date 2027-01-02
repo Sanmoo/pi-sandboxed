@@ -5,12 +5,12 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { githubEnv } from "../github.ts";
-import { type SandboxConnection, WORKSPACE } from "../sandbox.ts";
+import { type SandboxAccess, WORKSPACE } from "../sandbox.ts";
 
 /** Host variables forwarded to the Sandbox: only Pi's session metadata (the host env never crosses). */
 const FORWARDED_ENV = ["PI_SESSION_ID", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"];
 
-export function sandboxBashTool(sandbox: SandboxConnection) {
+export function sandboxBashTool(sandbox: SandboxAccess) {
 	const builtin = createBashToolDefinition(WORKSPACE);
 	return {
 		// Spread the built-in definition to keep its schema, prompt snippet and renderer.
@@ -39,7 +39,7 @@ function withMissingBinaryHint(result: BashResult): BashResult {
 	return { ...result, content: [...result.content.slice(0, -1), { ...last, text: `${last.text}\n\n${hint}` }] };
 }
 
-export function bashOperations(sandbox: SandboxConnection, ctx: ExtensionContext): BashOperations {
+export function bashOperations(sandbox: SandboxAccess, ctx: ExtensionContext): BashOperations {
 	return {
 		async exec(command, cwd, { onData, signal, timeout, env = {} }) {
 			const timer = timeout ? AbortSignal.timeout(timeout * 1000) : undefined;
@@ -47,7 +47,7 @@ export function bashOperations(sandbox: SandboxConnection, ctx: ExtensionContext
 			const combined = signals.length > 0 ? AbortSignal.any(signals) : undefined;
 			const sandboxEnv = {
 				...Object.fromEntries(FORWARDED_ENV.flatMap((k) => (env[k] === undefined ? [] : [[k, env[k]]]))),
-				...githubEnv(ctx.cwd),
+				...githubEnv(sandbox.repo ?? ctx.cwd),
 			};
 			try {
 				return await sandbox.run(

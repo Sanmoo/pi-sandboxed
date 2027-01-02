@@ -1,4 +1,5 @@
-// pi-sandboxed: inert in ordinary sessions; with PI_SBX=1 the session's tools run in a Sandbox.
+// pi-sandboxed: with PI_SBX=1 the session's tools run in a Sandbox; an ordinary session is untouched unless the user
+// turns `subagentSandboxes` on, which gives it `sandbox_subagent` (ADR-0016).
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "./adapter.ts";
 import { createDaytonaAdapter } from "./adapters/daytona.ts";
@@ -18,11 +19,18 @@ import { registerTransfer } from "./transfer.ts";
 import { registerRootUi } from "./approval.ts";
 import { registerHostBash } from "./host-bash.ts";
 import { guardToolCalls } from "./host-namespaces.ts";
+import { registerSandboxedChild } from "./sandboxed-child.ts";
+import { registerSandboxedSubagents } from "./sandboxed-subagents.ts";
 
 /** Builds the extension over a set of Sandbox adapters, keyed by name (`--adapter`, a profile's `adapter`). */
 export function createExtension(adapters: Record<string, SandboxAdapter>) {
 	return (pi: ExtensionAPI) => {
-		if (process.env.PI_SBX !== "1") return refuseOutsideSandboxMode(pi);
+		if (process.env.PI_SBX !== "1") {
+			refuseOutsideSandboxMode(pi);
+			registerSandboxedChild(pi);
+			registerSandboxedSubagents(pi, adapters);
+			return;
+		}
 
 		// What the user typed on pi-sbx; the root session resolves its Sandbox profile from it.
 		const request = {
@@ -73,7 +81,9 @@ export function createExtension(adapters: Record<string, SandboxAdapter>) {
 			mirrorPromptedPaths(sandbox, ctx, event.systemPrompt, event.systemPromptOptions.skills ?? []),
 		);
 		// A turn that reached no idle-stopped Sandbox (e.g. another extension's tool-free turn) has nothing to sync and must not resume it.
-		pi.on("turn_end", (_event, ctx) => (sandbox.ownsSandbox && !sandbox.idleStopped ? syncCommits(sandbox, ctx) : undefined));
+		pi.on("turn_end", async (_event, ctx) => {
+			if (sandbox.ownsSandbox && !sandbox.idleStopped) await syncCommits(sandbox, ctx, { repo: ctx.cwd, prefix: ctx.sessionManager.getSessionId() });
+		});
 		pi.on("session_shutdown", (_event, ctx) => sandbox.stop(ctx));
 		// A prompt section rather than a replaced systemPrompt: Pi still renders the tool list after handlers run.
 		pi.on("before_agent_start", (event) => {

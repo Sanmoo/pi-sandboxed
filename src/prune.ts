@@ -4,6 +4,7 @@
 import { formatCost, type SandboxAdapter, type SandboxInfo, type UnusedImage } from "./adapter.ts";
 import { sandboxRecordInFile } from "./lifecycle.ts";
 import { deleteEntry, pidAlive, readEntries, readEntry, type RegistryEntry } from "./registry.ts";
+import { errorMessage } from "./setup.ts";
 
 export type SandboxClass = "in use" | "Orphaned" | "Resumable" | "unknown owner";
 
@@ -16,8 +17,11 @@ export interface Classification {
 /** The class of Sandbox `info` of adapter `adapter`, from its registry entry (undefined: none). */
 export function classify(adapter: string, info: SandboxInfo, entry: RegistryEntry | undefined): Classification {
 	if (entry && pidAlive(entry.pid)) {
-		return { class: "in use", holder: `session ${entry.sessions.at(-1)?.id ?? "?"} (pi PID ${entry.pid})` };
+		const who = entry.agent ? `agent "${entry.agent.description}"` : `session ${entry.sessions.at(-1)?.id ?? "?"}`;
+		return { class: "in use", holder: `${who} (pi PID ${entry.pid})` };
 	}
+	// A Sandboxed subagent's Sandbox is kept for another one, even one a crash left running.
+	if (entry?.agent) return { class: entry.agent.opening || entry.agent.discard ? "Orphaned" : "Resumable" };
 	if (info.state === "running") return { class: "in use", holder: "running" };
 	if (!entry) return { class: "unknown owner" };
 	const reattached = entry.sessions.some((s) => {
@@ -59,8 +63,6 @@ interface ImageCandidate extends UnusedImage {
 	adapter: string;
 }
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 /** Lists, confirms and destroys; resolves to the exit code. An adapter that cannot list is skipped. */
 export async function prune(adapters: Record<string, SandboxAdapter>, options: PruneOptions, log: (line: string) => void): Promise<number> {
 	const listed = new Map<string, SandboxInfo[]>();
@@ -69,9 +71,9 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 		try {
 			listed.set(name, await adapter.list());
 		} catch (error) {
-			if (!options.named) log(`${name}: skipped (${message(error)})`);
+			if (!options.named) log(`${name}: skipped (${errorMessage(error)})`);
 			else {
-				log(`${name}: cannot list (${message(error)}), nothing removed`);
+				log(`${name}: cannot list (${errorMessage(error)}), nothing removed`);
 				return 1;
 			}
 		}
@@ -109,7 +111,7 @@ export async function prune(adapters: Record<string, SandboxAdapter>, options: P
 			try {
 				images.push(...(await adapter.unusedImages(removing)).map((i) => ({ adapter: name, ...i })));
 			} catch (error) {
-				log(`${name}: Unused images skipped (${message(error)})`);
+				log(`${name}: Unused images skipped (${errorMessage(error)})`);
 				failures++;
 			}
 		}
@@ -176,7 +178,7 @@ async function destroy(adapter: SandboxAdapter, c: Candidate, log: (line: string
 		log(`${name}: removed`);
 		return 0;
 	} catch (error) {
-		log(`${name}: failed to remove: ${message(error)}`);
+		log(`${name}: failed to remove: ${errorMessage(error)}`);
 		return 1;
 	}
 }
@@ -189,7 +191,7 @@ async function deleteImage(adapter: SandboxAdapter, i: ImageCandidate, log: (lin
 		log(`${name}: ${{ deleted: "deleted", "in use": "skipped, in use", gone: "already gone" }[result]}`);
 		return 0;
 	} catch (error) {
-		log(`${name}: failed to delete: ${message(error)}`);
+		log(`${name}: failed to delete: ${errorMessage(error)}`);
 		return 1;
 	}
 }
@@ -219,6 +221,7 @@ export function describe(c: Candidate & { state?: string; worktree?: string }): 
 		c.state,
 		c.class,
 		c.worktree && `worktree ${c.worktree}`,
+		e?.agent && `agent "${e.agent.description}" · branch ${e.agent.branch}`,
 		e?.sessions.length ? `session ${e.sessions.map((s) => s.id).join(", ")}` : undefined,
 		e ? `last use ${new Date(e.lastUse).toLocaleString()}` : undefined,
 		c.cost === undefined ? undefined : formatCost(c.cost),

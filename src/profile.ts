@@ -103,6 +103,7 @@ export function resolveProfile(cwd: string, request: ProfileRequest, adapters: R
 		...("lizard" in project ? [`.pi-sbx/config.json sets "lizard", which is ignored: the lizard adapter reads it only from your user config`] : []),
 		// Nor widen what a Sandbox session reaches on the host (ADR-0015).
 		...("hostNamespaces" in project ? [`.pi-sbx/config.json sets "hostNamespaces", which is ignored: only your user config lists them`] : []),
+		...("subagentSandboxes" in project ? [`.pi-sbx/config.json sets "subagentSandboxes", which is ignored: only your user config turns it on`] : []),
 	];
 	// An ad hoc `--adapter` keeps the default profile's environment but is not that profile: only the top-level carry and postCopy.
 	const choice =

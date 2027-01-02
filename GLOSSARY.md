@@ -5,8 +5,20 @@ A Pi extension that runs the tools of a session, and of its subagents, inside an
 ## Language
 
 **Sandbox**:
-The isolated environment where the tools of a sandbox-mode session (and of its child sessions) run. It belongs to the root session.
+The isolated environment where the tools of a sandbox-mode session (and of its child sessions) run. It belongs to the session that opened it: a root session, which shares it with its child sessions, or a Sandboxed subagent, which shares it with no one.
 _Avoid_: container, VM, box
+
+**Orchestrator session**:
+A session outside sandbox mode, whose own tools run on the host, that launches Sandboxed subagents.
+_Avoid_: parent, host session
+
+**Sandboxed subagent**:
+A subagent that an Orchestrator session launched to work in a Sandbox of its own. A subagent of a sandbox-mode root is not one: it shares the root's Sandbox.
+_Avoid_: remote agent, worker
+
+**Outbox**:
+The directory in a Sandboxed subagent's Sandbox whose files reach the user's machine without approval, into a directory only that Sandbox writes to.
+_Avoid_: artifacts, downloads
 
 **Sandbox adapter**:
 The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`, `lizard`); every one implements the same interface (`src/adapter.ts`).
@@ -37,7 +49,7 @@ The minimum set of tools a Sandbox environment must provide (`sh`, `bash`, `git`
 _Avoid_: requirements; and do not call the Sandbox adapter's interface a "contract"
 
 **Idle stop**:
-The Sandbox of a root session on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); Pi stays open and the next prompt, `!` command or Sandbox operation resumes it; a run that reaches no Sandbox (such as a tool-free turn started by another extension) does not.
+The Sandbox of a root session, or of a Sandboxed subagent, on a charging adapter is stopped after `idleStopMinutes` without session activity (a prompt, a `!` command, or an agent run in progress that is not waiting on a dialog); a Sandboxed subagent's activity is its run; Pi stays open and the next prompt, `!` command or Sandbox operation resumes it; a run that reaches no Sandbox (such as a tool-free turn started by another extension) does not.
 _Avoid_: suspend, hibernate, pause (Daytona's `paused` is a different state; Lizard's pause is how one of its Sandboxes stops)
 
 **Unused image**:
@@ -49,11 +61,11 @@ What a Sandbox has cost over its whole life (running and stopped, across every s
 _Avoid_: credits, billing, spend
 
 **Resumable Sandbox**:
-A stopped Sandbox that a session not open now would still reattach when resumed.
+A stopped Sandbox that a session not open now would still reattach when resumed; or a Sandboxed subagent's Sandbox that no `pi` holds and a new Sandboxed subagent can still continue, stopped or left running by a crash.
 _Avoid_: suspended, paused, idle (an Idle stop leaves the session open, and that Sandbox is in use)
 
 **Orphaned Sandbox**:
-A Sandbox no session would reattach any more: its session replaced it, or every session that used it is gone.
+A Sandbox no session would reattach any more: its session replaced it, or every session that used it is gone; or a Sandboxed subagent's Sandbox that was to be destroyed and could not be, or whose first opening never finished before its `pi` let it go.
 _Avoid_: stale, dangling, leftover
 
 **Host command**:

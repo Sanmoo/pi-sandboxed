@@ -15,8 +15,13 @@
 #   the MicroVM runs (the Cost estimate; no AWS API gives it), its starts and its suspends. The image build's ready hook,
 #   which the service requires with them, gets 200 as soon as the hooks port listens and counts nothing: it comes before
 #   the snapshot every MicroVM resumes from.
+#
+# With PI_SBX_RUNNER_USER (the image's USER, set by the lizard adapter only; ADR-0014) the runner stays root, commands
+# run as that user and what /send creates belongs to it. `--own <dir>` only checks the user and gives it `<dir>`.
+import grp
 import json
 import os
+import pwd
 import secrets
 import select
 import signal
@@ -25,6 +30,7 @@ import socketserver
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -34,8 +40,52 @@ from urllib.parse import parse_qs, urlsplit
 PORT = int(os.environ.pop("PI_SBX_RUNNER_PORT", "8080"))
 HOOKS_PORT = int(os.environ.pop("PI_SBX_RUNNER_HOOKS_PORT", "9000"))
 HOOKS = "/aws/lambda-microvms/runtime/v1/"
+
+
+def image_user(spec):
+    """Docker's USER (a name or uid, with an optional group name or gid) in the image's passwd and group: the Popen
+    arguments that switch to it and its HOME. Root, Docker's default, switches nothing."""
+    if not spec:
+        return {}, None
+    name, _, group = spec.partition(":")
+    name = name or "0"
+
+    def missing(what, value):
+        sys.exit(f"pi-sbx: USER {spec}: no {what} {value} in the image's /etc/{'passwd' if what == 'user' else 'group'}")
+
+    try:
+        entry = pwd.getpwnam(name)
+    except KeyError:
+        if not name.isdigit():
+            missing("user", name)
+        try:
+            entry = pwd.getpwuid(int(name))
+        except KeyError:
+            entry = None
+    uid = entry.pw_uid if entry else int(name)
+    if group:
+        try:
+            gid = grp.getgrnam(group).gr_gid
+        except KeyError:
+            if not group.isdigit():
+                missing("group", group)
+            gid = int(group)
+        groups = []
+    else:
+        gid = entry.pw_gid if entry else 0
+        groups = os.getgrouplist(entry.pw_name, gid) if entry else []
+    if uid == 0 and gid == 0:
+        return {}, None
+    if sys.version_info < (3, 9):
+        sys.exit(f"pi-sbx: USER {spec}: switching users needs python3 3.9 or newer in the image")
+    return {"user": uid, "group": gid, "extra_groups": groups}, (entry and entry.pw_dir) or "/"
+
+
+USER, HOME = image_user(os.environ.pop("PI_SBX_RUNNER_USER", ""))
 # Commands get the image's environment plus their own env, never the runner's settings above.
 BASE_ENV = dict(os.environ)
+if HOME:
+    BASE_ENV.setdefault("HOME", HOME)
 CHUNK = 65536
 # Open execs by id: what POST /kill can kill.
 EXECS = {}
@@ -141,19 +191,25 @@ class Api(Handler):
 
     def exec(self):
         request = json.loads(b"".join(self.body()))
+        out, write = os.pipe()
         try:
+            if USER:
+                os.fchown(write, USER["user"], USER["group"])  # so a command may reopen /dev/stdout
             proc = subprocess.Popen(
                 ["bash", "-c", request["command"]],
                 cwd=request["cwd"],
                 env={**BASE_ENV, **request.get("env", {})},
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
+                stdout=write,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,  # its own process group, killed whole on abort
+                **USER,
             )
         except OSError as error:
+            os.close(out)
             return self.reply(500, f"cannot run the command: {error}\n")
-        out = proc.stdout.fileno()
+        finally:
+            os.close(write)
         watched = [out, self.connection]
         self.start_stream("application/octet-stream")
         exec_id = secrets.token_hex(16)
@@ -185,7 +241,7 @@ class Api(Handler):
             proc.wait()
         finally:
             del EXECS[exec_id]
-            proc.stdout.close()
+            os.close(out)
 
     def kill(self, exec_id):
         for _ in self.body():
@@ -200,25 +256,42 @@ class Api(Handler):
         self.reply(204)
 
     def send(self, destination):
-        try:
-            os.makedirs(destination, exist_ok=True)
-        except OSError as error:
-            self.close_connection = True
-            return self.reply(500, f"{error}\n")
-        with tempfile.TemporaryFile() as errors:
-            tar = subprocess.Popen(["tar", "-x", "-f", "-"], cwd=destination, stdin=subprocess.PIPE, stderr=errors)
-            writing = True
-            # Read to the end of the body: tar may stop at its end-of-archive marker, before the stream ends.
-            for chunk in self.body():
-                if writing:
-                    try:
-                        tar.stdin.write(chunk)
-                    except BrokenPipeError:
-                        writing = False
+        with tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as spool:
+            created = set()
             try:
-                tar.stdin.close()
-            except BrokenPipeError:
-                pass
+                if USER:
+                    # shortcut: the archive is kept on disk first, to tell what it creates; list it while it streams if
+                    # uploads ever outgrow the free disk.
+                    for chunk in self.body():
+                        spool.write(chunk)
+                    spool.seek(0)
+                    created = creations(destination, spool)
+                    spool.seek(0)
+                    os.lseek(spool.fileno(), 0, os.SEEK_SET)  # what tar reads from
+                os.makedirs(destination, exist_ok=True)
+            except (OSError, tarfile.TarError) as error:
+                self.close_connection = True
+                return self.reply(500, f"{error}\n")
+            # For a user, the archive's owners are ignored, so a directory already there keeps its own.
+            tar = subprocess.Popen(
+                ["tar", "-x", "-f", "-", *(["--no-same-owner"] if USER else [])],
+                cwd=destination,
+                stdin=spool if USER else subprocess.PIPE,
+                stderr=errors,
+            )
+            if not USER:
+                writing = True
+                # Read to the end of the body: tar may stop at its end-of-archive marker, before the stream ends.
+                for chunk in self.body():
+                    if writing:
+                        try:
+                            tar.stdin.write(chunk)
+                        except BrokenPipeError:
+                            writing = False
+                try:
+                    tar.stdin.close()
+                except BrokenPipeError:
+                    pass
             code = tar.wait()
             errors.seek(0)
             message = errors.read().decode(errors="replace").strip()
@@ -233,6 +306,11 @@ class Api(Handler):
             code = 0
         if code:
             return self.reply(500, f"tar -x exited with {code}: {message}\n")
+        try:
+            for path in created:
+                os.lchown(path, USER["user"], USER["group"])
+        except OSError as error:
+            return self.reply(500, f"{error}\n")
         self.reply(204)
 
     def receive(self, source):
@@ -275,6 +353,23 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+def creations(destination, archive):
+    """The paths that extracting `archive` into `destination` creates or replaces: every member but the directories
+    already there, and the missing directories on the way. Only knowable before the extraction."""
+    with tarfile.open(fileobj=archive) as members:
+        targets = [(os.path.join(destination, member.name.lstrip("/")), member.isdir()) for member in members]
+    paths = set()
+    for target, is_directory in [(destination, True), *targets]:
+        path = os.path.abspath(target)
+        if not is_directory:
+            paths.add(path)
+            path = os.path.dirname(path)
+        while not os.path.lexists(path):
+            paths.add(path)
+            path = os.path.dirname(path)
+    return paths
+
+
 def serve():
     hooks = Server(("0.0.0.0", HOOKS_PORT), Hooks)
     threading.Thread(target=hooks.serve_forever, daemon=True).start()
@@ -282,6 +377,10 @@ def serve():
 
 
 def main():
+    if sys.argv[1:2] == ["--own"]:
+        if USER:
+            os.chown(sys.argv[2], USER["user"], USER["group"])
+        return
     child = os.fork()
     if child == 0:
         serve()

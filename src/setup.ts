@@ -19,6 +19,37 @@ export interface OpenedSandbox {
 	optionalClis: string[];
 }
 
+// Images being ensured, by adapter and Environment key; on `globalThis`, so every instance of the extension in this process shares them.
+const builds = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-sandboxed:image-builds")] ??= new Map()) as Map<
+	string,
+	{ rebuild: boolean; image: Promise<string> }
+>;
+
+/** Runs `build`, or waits for the one already running for `id`; a rebuild waits out a common build and then runs its own. */
+function sharedBuild(id: string, rebuild: boolean, log: (line: string) => void, build: () => Promise<string>): Promise<string> {
+	const current = builds.get(id);
+	if (current && (current.rebuild || !rebuild)) {
+		log("waiting for another open, which is already preparing this image");
+		return current.image;
+	}
+	if (current) log("waiting for the build in progress before rebuilding");
+	const image: Promise<string> = (current ? current.image.then(build, build) : build()).finally(() => {
+		if (builds.get(id)?.image === image) builds.delete(id);
+	});
+	builds.set(id, { rebuild, image });
+	return image;
+}
+
+/** Lets a caller that may give up on an open act between its steps; a throw leaves no Sandbox. */
+export interface OpenHooks {
+	/** After the image is ready. */
+	beforeCreate?(): void;
+	/** As soon as the Sandbox exists, before anything enters it. */
+	created?(id: string): void;
+	/** After the checkout is copied, before the Sandbox is ready. */
+	copied?(id: string): Promise<void>;
+}
+
 /**
  * Builds (if needed) the image of the profile's Sandbox environment, creates a Sandbox from it, checks the
  * Contract and copies `checkout` into it; a Sandbox failing the check or the copy is destroyed.
@@ -28,34 +59,34 @@ export async function openSandbox(
 	{ adapter, environment, source, idleStopMinutes, image: settings, size }: ResolvedProfile,
 	log: SetupLog,
 	checkout?: CheckoutSource,
+	hooks?: OpenHooks,
 ): Promise<OpenedSandbox> {
 	const started = performance.now();
 	if (source === "user") log(`pi-sbx · environment: the profile names no project environment; using your default environment ${environment.dir}`, "warning");
 	else log(`pi-sbx · environment: ${environment.dir} (${source})`);
 	const rebuild = process.env.PI_SBX_REBUILD === "1";
+	const key = environmentKey(environment, adapter.name, settings);
 	const image = await step(log, "image", (stepLog) =>
-		adapter.ensureImage(environment, environmentKey(environment, adapter.name, settings), stepLog, { rebuild, image: settings }),
+		sharedBuild(`${adapter.name}\0${key}`, rebuild, stepLog, () => adapter.ensureImage(environment, key, stepLog, { rebuild, image: settings })),
 	);
+	hooks?.beforeCreate?.();
 	const id = await step(log, "sandbox", () => adapter.create(image, idleStopMinutes, size), (id) => `created ${id}`);
-	const optionalClis = await step(
-		log,
-		"contract",
-		() => checkContract(adapter, id).catch(async (error) => {
-			await adapter.destroy(id).catch(() => {});
-			throw error;
-		}),
-		(clis) => `ok; optional CLIs: ${clis.join(", ") || "none"}`,
-	);
-	// Only a newly created Sandbox gets the checkout; reattaching an existing one (#11) must skip this.
-	if (checkout) {
-		await copyCheckout(adapter, id, checkout, log).catch(async (error) => {
-			await adapter.destroy(id).catch(() => {});
-			throw error;
-		});
+	let optionalClis: string[];
+	try {
+		hooks?.created?.(id);
+		optionalClis = await step(log, "contract", () => checkContract(adapter, id), (clis) => `ok; optional CLIs: ${clis.join(", ") || "none"}`);
+		// Only a newly created Sandbox gets the checkout; reattaching an existing one (#11) must skip this.
+		if (checkout) await copyCheckout(adapter, id, checkout, log);
+		await hooks?.copied?.(id);
+	} catch (error) {
+		await adapter.destroy(id).catch(() => {});
+		throw error;
 	}
 	log(`pi-sbx · ready in ${((performance.now() - started) / 1000).toFixed(1)}s`);
 	return { id, optionalClis };
 }
+
+export const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export async function step<T>(
 	log: SetupLog,
@@ -70,7 +101,7 @@ export async function step<T>(
 		log(`${prefix}: ${describe(result)}`);
 		return result;
 	} catch (error) {
-		log(`${prefix}: failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+		log(`${prefix}: failed: ${errorMessage(error)}`, "error");
 		throw error;
 	}
 }

@@ -1,12 +1,13 @@
 // The lizard adapter over the in-memory double of the Lizard API client, whose Sandboxes run the real runner as a local
 // process behind a proxy that, like Lizard's, never forwards the request's close.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	createLizardAdapter,
 	DISK_USAGE,
@@ -17,8 +18,12 @@ import {
 	START_RUNNER,
 } from "../../src/adapters/lizard.ts";
 import { LizardApiError } from "../../src/adapters/lizard-api.ts";
+import { copyCheckout } from "../../src/checkout.ts";
 import type { LizardConfig } from "../../src/config.ts";
+import { checkContract } from "../../src/contract.ts";
 import { updateEntry } from "../../src/registry.ts";
+import type { SandboxConnection } from "../../src/sandbox.ts";
+import { remote } from "../../src/tools/remote.ts";
 import { lizardMemoryDouble } from "../helpers/lizard-memory.ts";
 import { tempDir } from "../helpers/temp.ts";
 
@@ -104,7 +109,7 @@ test("the trial's refusals name their cause; on the build, that the build Sandbo
 	await assert.rejects(adapter.create(image, undefined, "big"), /SANDBOX_SIZE_NOT_ALLOWED.*size big is not allowed/);
 });
 
-test("create restores the snapshot in small with the adapter's metadata and a 1 h deadline, then starts the runner in the chroot", async () => {
+test("create restores the snapshot in small with the adapter's metadata and a 1 h deadline, then starts the runner with the image as its root", async () => {
 	const { double, image, id, run } = await sandbox();
 	const [, [restore]] = called(double, "createSandbox") as [unknown, [object]];
 	assert.deepEqual(restore, {
@@ -118,14 +123,71 @@ test("create restores the snapshot in small with the adapter's metadata and a 1 
 	});
 	const commands = double.sandboxes.get(id)!.execs;
 	assert.deepEqual(commands, [START_RUNNER]);
-	// bwrap needs the chroot's root to be a mount point, bound before the mounts it must hold.
+	// pivot_root and bwrap need the root to be a mount point, bound before the mounts it must hold.
 	assert.match(START_RUNNER, /mountpoint -q \$R \|\| mount --bind \$R \$R\n(.*\n)*.*mount -t proc proc \$R\/proc/);
 	assert.match(START_RUNNER, /mount -t proc proc \$R\/proc/);
 	assert.match(START_RUNNER, /mount --rbind \/sys \$R\/sys/);
 	assert.match(START_RUNNER, /mount --rbind \/dev \$R\/dev/);
 	assert.match(START_RUNNER, /cp \/etc\/resolv.conf \$R\/etc\/resolv.conf/);
-	assert.match(START_RUNNER, /os\.chroot/);
+	// A chrooted process may not create user namespaces: the runner pivots into a mount namespace of its own.
+	assert.match(START_RUNNER, /unshare -m python3 /);
+	assert.match(START_RUNNER, /"pivot_root", "\.", "\.old"/);
+	assert.doesNotMatch(START_RUNNER, /chroot/);
 	assert.deepEqual(await run("pwd"), { exitCode: 0, out: `${double.hostPath(id, "/workspace")}\n` });
+});
+
+test("the build records the image's USER and fails there on one the image lacks; the launcher hands it to the runner", async () => {
+	const { double } = await sandbox();
+	const [[, , context]] = called(double, "writeFile") as [[string, string, Buffer]];
+	const script = execFileSync("tar", ["-x", "-O", "-f", "-", "./build.sh"], { input: context, encoding: "utf8" });
+	assert.match(script, /docker inspect -f '\{\{\.Config\.User\}\}' pi-sbx-build > \/img\/rootfs\/\.pi-sbx-runner\/user\n/);
+	// `--own` is the runner's own check of the USER, in the image's root filesystem, so its passwd and group decide.
+	assert.match(script, /PI_SBX_RUNNER_USER="\$\(cat \/img\/rootfs\/\.pi-sbx-runner\/user\)" chroot \/img\/rootfs python3 \/\.pi-sbx-runner\/runner\.py --own \/workspace\n/);
+	// An image built before has no such file.
+	assert.match(START_RUNNER, /if os\.path\.exists\(root \+ "\/\.pi-sbx-runner\/user"\):\n\s+env\["PI_SBX_RUNNER_USER"\] = /);
+});
+
+test("with a USER, writing a file leaves no temporary behind, not even where the user may not write", { skip: process.getuid?.() !== 0 && "needs root" }, async () => {
+	const { adapter, double, id, run } = await sandbox(lizardMemoryDouble({ user: "12345" }));
+	// The double's root is private to the host user, unlike an image's.
+	chmodSync(double.hostPath(id, "/"), 0o755);
+	chownSync(double.hostPath(id, "/workspace"), 12345, 0);
+	mkdirSync(double.hostPath(id, "/etc"));
+	mkdirSync(double.hostPath(id, "/tmp"));
+	chmodSync(double.hostPath(id, "/tmp"), 0o1777);
+	const files = remote({ run: (_ctx, operation) => operation(adapter, id) } as SandboxConnection, {} as ExtensionContext);
+
+	await files.writeFile("/workspace/note.txt", "hello");
+	assert.deepEqual(await run("cat note.txt; stat -c %u note.txt"), { exitCode: 0, out: "hello12345\n" });
+	await assert.rejects(files.writeFile("/etc/note.txt", "no"), /Cannot write \/etc\/note\.txt.*Permission denied/);
+	assert.deepEqual(readdirSync(double.hostPath(id, "/etc")), []);
+	assert.deepEqual(readdirSync(double.hostPath(id, "/tmp")), []);
+});
+
+test("with a USER, the Contract check, the checkout copy and postCopy work, and /workspace is the user's to git", { skip: process.getuid?.() !== 0 && "needs root" }, async () => {
+	const { adapter, double, id, run } = await sandbox(lizardMemoryDouble({ user: "12345" }));
+	chmodSync(double.hostPath(id, "/"), 0o755);
+	chownSync(double.hostPath(id, "/workspace"), 12345, 0);
+	mkdirSync(double.hostPath(id, "/tmp"));
+	chmodSync(double.hostPath(id, "/tmp"), 0o1777);
+	const repo = tempDir("lizard-repo");
+	const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]);
+	git("init", "-q", "-b", "main");
+	git("config", "user.name", "Host User");
+	git("config", "user.email", "host@example.com");
+	mkdirSync(join(repo, "src"));
+	writeFileSync(join(repo, "src", "a.txt"), "a\n");
+	git("add", ".");
+	git("commit", "-q", "-m", "first");
+	writeFileSync(join(repo, "untracked.txt"), "u\n");
+
+	await checkContract(adapter, id);
+	await copyCheckout(adapter, id, { cwd: repo, postCopy: ["id -u > ../tmp/posted"] }, () => {});
+	assert.deepEqual(await run("cat ../tmp/posted; git status --porcelain; stat -c %u . src src/a.txt .git untracked.txt"), {
+		exitCode: 0,
+		out: "12345\n?? untracked.txt\n12345\n12345\n12345\n12345\n12345\n",
+	});
+	assert.equal((await run("git add . && git commit -qm second")).exitCode, 0);
 });
 
 test("exec runs bash through the runner with only the given env, streams output and returns the exit code", async () => {

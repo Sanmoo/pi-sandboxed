@@ -15,5 +15,6 @@ export function installDouble(adapter: SandboxAdapter) {
 
 export default function (pi: ExtensionAPI) {
 	const adapter = (globalThis as Record<symbol, unknown>)[DOUBLE] as SandboxAdapter;
-	createExtension({ double: adapter })(pi);
+	// Also under its own name, which a test may pick to be one that needs consent.
+	createExtension({ double: adapter, [adapter.name]: adapter })(pi);
 }

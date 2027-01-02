@@ -1,7 +1,7 @@
 // The `lizard` Sandbox adapter (ADR-0014): Lizard takes no custom image, so the image is a snapshot of a `base` build
 // Sandbox that ran `docker build` and `docker export` of the Sandbox environment into ROOTFS. A Sandbox restores that
-// snapshot, binds ROOTFS on itself, mounts /proc, /sys and /dev into it and starts the lambda-microvm Python runner (ADR-0009) chrooted
-// there, through the native exec. Every exec, send and receive then goes to that runner through the port Lizard
+// snapshot, binds ROOTFS on itself, mounts /proc, /sys and /dev into it and starts the lambda-microvm Python runner (ADR-0009) in a
+// mount namespace whose root it is, through the native exec. Every exec, send and receive then goes to that runner through the port Lizard
 // publishes, which lets through only requests carrying the Sandbox's access token: the runner trusts what it lets
 // through. The native exec serves only short calls: it kills a command at 600 s.
 import { execFileSync } from "node:child_process";
@@ -20,13 +20,15 @@ import { frames, RUNNER_PORT, RUNNER_SOURCE } from "./lambda-microvm.ts";
 import { createLizardClient, gone404, type LizardClient, LizardApiError, type LizardSandboxInfo } from "./lizard-api.ts";
 
 const NAME = "lizard";
-/** Where a snapshot holds the Sandbox environment's root filesystem, and where the runner is chrooted. */
+/** Where a snapshot holds the Sandbox environment's root filesystem, and what the runner has as its root. */
 export const ROOTFS = "/img/rootfs";
 /** The adapter's files in ROOTFS. */
 const RUNNER_DIR = "/.pi-sbx-runner";
 export const RUNNER_PATH = `${RUNNER_DIR}/runner.py`;
 /** The image's ENV, which `docker export` drops (ADR-0014), as `docker inspect` gives it: a JSON list of `NAME=value`. */
 const ENV_PATH = `${RUNNER_DIR}/env.json`;
+/** The image's USER, as `docker inspect` gives it (empty without one); images built before have no such file. */
+const USER_PATH = `${RUNNER_DIR}/user`;
 /** The build's working directory in the build Sandbox, its output, and its exit code once it ends. */
 const BUILD_DIR = "/tmp/pi-sbx-build";
 export const BUILD_LOG = `${BUILD_DIR}/build.log`;
@@ -65,32 +67,46 @@ cid=$(docker create pi-sbx-build)
 docker export "$cid" | tar -x -C ${ROOTFS}
 mkdir -p ${ROOTFS}${RUNNER_DIR} ${ROOTFS}/workspace ${ROOTFS}/proc ${ROOTFS}/sys ${ROOTFS}/dev ${ROOTFS}/etc
 docker inspect -f '{{json .Config.Env}}' pi-sbx-build > ${ROOTFS}${ENV_PATH}
+docker inspect -f '{{.Config.User}}' pi-sbx-build > ${ROOTFS}${USER_PATH}
 cp runner.py ${ROOTFS}${RUNNER_PATH}
 # Only the root filesystem goes into the snapshot.
 docker rm "$cid" >/dev/null
 docker rmi pi-sbx-build >/dev/null
 docker builder prune -af >/dev/null
 chroot ${ROOTFS} sh -c 'command -v python3' >/dev/null 2>&1 || { echo "the Sandbox environment does not meet the lizard Contract; missing: python3" >&2; exit 1; }
+# Fails on a USER the image lacks, and gives it /workspace.
+PI_SBX_RUNNER_USER="$(cat ${ROOTFS}${USER_PATH})" chroot ${ROOTFS} python3 ${RUNNER_PATH} --own /workspace
 `;
 
 /**
- * Started by python3 on the base template: chroots into ROOTFS and runs the runner with the image's ENV, read from its
- * JSON so any value survives. python3 is looked up before the chroot and run with execve: after it, execvpe imports
- * modules from the base template's stdlib, which the image does not have.
+ * Started by python3 on the base template, in a mount namespace of its own: makes ROOTFS that namespace's root and runs
+ * the runner with the image's ENV, read from its JSON so any value survives. pivot_root, not chroot: the kernel refuses
+ * user namespaces to a chrooted process. python3 and libc are loaded before the change of root, and umount and rmdir are
+ * system calls: after it, imports would find the base template's paths, and the image need not have `umount`. It is run
+ * with execve because execvpe imports modules.
  */
-const LAUNCHER = `import json, os, sys
+const LAUNCHER = `import ctypes, json, os, subprocess, sys
 root = sys.argv[1]
 env = dict(entry.split("=", 1) for entry in json.load(open(root + "${ENV_PATH}")) or [])
+if os.path.exists(root + "${USER_PATH}"):
+    env["PI_SBX_RUNNER_USER"] = open(root + "${USER_PATH}").read().strip()
 path = env.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
 exe = next(d + "/python3" for d in path.split(":") if d.startswith("/") and os.access(root + d + "/python3", os.X_OK))
-os.chroot(root)
+libc = ctypes.CDLL(None, use_errno=True)
+subprocess.run(["mount", "--make-rprivate", "/"], check=True)
+os.chdir(root)
+os.makedirs(".old", exist_ok=True)
+subprocess.run(["pivot_root", ".", ".old"], check=True)
 os.chdir("/")
+if libc.umount2(b"/.old", 2):  # MNT_DETACH
+    raise OSError(ctypes.get_errno(), "umount2 /.old failed")
+os.rmdir("/.old")
 os.execve(exe, ["python3", "${RUNNER_PATH}"], env)`;
 
 /**
  * Each create and each resume (a resume boots fresh: no mounts, no processes): mounts, DNS, and the runner, every file
- * descriptor redirected so the native exec does not wait for it. ROOTFS is bound on itself first, so the chroot's root
- * is a mount point (bwrap fails on one that is not) holding the mounts that follow.
+ * descriptor redirected so the native exec does not wait for it. ROOTFS is bound on itself first, so it is a mount point
+ * (pivot_root and bwrap need one) holding the mounts that follow.
  */
 export const START_RUNNER = `R=${ROOTFS}
 mountpoint -q $R || mount --bind $R $R
@@ -98,7 +114,7 @@ mountpoint -q $R/proc || mount -t proc proc $R/proc
 mountpoint -q $R/sys || mount --rbind /sys $R/sys
 mountpoint -q $R/dev || mount --rbind /dev $R/dev
 rm -f $R/etc/resolv.conf && cp /etc/resolv.conf $R/etc/resolv.conf
-setsid nohup python3 -c '${LAUNCHER}' $R >/var/log/pi-sbx-runner.log 2>&1 </dev/null &`;
+setsid nohup unshare -m python3 -c '${LAUNCHER}' $R >/var/log/pi-sbx-runner.log 2>&1 </dev/null &`;
 
 export interface LizardAdapterOptions {
 	/** The user's config block, read on each use (it may not exist when the adapter is registered); defaults to the user config's. */
@@ -379,8 +395,8 @@ export function createLizardAdapter({ config = lizardConfig, client: injected, s
 			const name = `${snapshotPrefix}${key.replace(/^[0-9a-f]{64}/, (hash) => hash.slice(0, SNAPSHOT_HASH_CHARS))}-${region}`;
 			if (!rebuild) {
 				const ready = (await client.listSnapshots(projectId)).filter((s) => s.name === name && s.status === "ready").sort((a, b) => a.createdAt - b.createdAt);
-				// shortcut: a snapshot another session is still taking is taken again instead of awaited; wait for it if
-				// concurrent first sessions on one Environment key become common.
+				// shortcut: a snapshot another process is still taking is taken again instead of awaited (openSandbox shares
+				// builds only within a process); wait for it if concurrent first sessions in separate processes become common.
 				if (ready.length) return ready.at(-1)!.id;
 			}
 

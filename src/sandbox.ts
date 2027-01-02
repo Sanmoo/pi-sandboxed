@@ -10,9 +10,10 @@ import { IdleStop } from "./idle.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { behindUpstreamNotice, checkoutSource } from "./checkout.ts";
 import { repositoryRoot } from "./environment.ts";
-import { type RegistryEntry, updateEntry } from "./registry.ts";
+import { readEntry, type RegistryEntry, updateEntry } from "./registry.ts";
 import { type ProfileRequest, type ResolvedProfile, resolveProfile } from "./profile.ts";
 import { openSandbox, setupLog } from "./setup.ts";
+import { within } from "./wait.ts";
 
 /** Where the checkout lives inside every Sandbox. */
 export const WORKSPACE = "/workspace";
@@ -49,7 +50,7 @@ export class SandboxUnreachableError extends Error {
 	}
 }
 
-interface SandboxHandle {
+export interface SandboxHandle {
 	adapterName: string;
 	/** The Sandbox profile it was opened with; undefined for the implicit one and an ad hoc `--adapter`. */
 	profile?: string;
@@ -62,6 +63,9 @@ interface SandboxHandle {
 	/** The root's idle clock, for adapters that implement `keepAlive`; its in-process children share it. */
 	idle?: IdleStop;
 }
+
+/** What the tools need of a session's Sandbox link. */
+export type SandboxAccess = Pick<SandboxConnection, "run" | "attempt" | "repo">;
 
 /**
  * Sandbox of each live session in this process, keyed by session id (ADR-0002). The root publishes its own;
@@ -93,8 +97,15 @@ export class SandboxConnection {
 	/** The warnings before the root's Sandbox ends. */
 	private endingTimers: NodeJS.Timeout[] = [];
 	private sandbox?: SandboxHandle;
-	/** Only the root session owns (and stops) its Sandbox; children only borrow it. */
+	/** A Sandboxed subagent's session: looks its Sandbox up at every operation (`follow`). */
+	private lookup?: () => SandboxHandle | undefined;
+	/** The launch's repository, in a Sandboxed subagent's session, whose own directory is not a checkout. */
+	repo?: string;
+	/** This connection holds its Sandbox, and so stops it: a root session's, or an Orchestrator session's for a Sandboxed
+	 * subagent. A child only borrows one. */
 	private owned = false;
+	/** Held for a Sandboxed subagent, whose registry entry names no session. */
+	private forAgent = false;
 	/** Ends the adapter's keepAlive of the root's Sandbox. */
 	private release?: () => void;
 	/** The root's Sandbox setup failed: the session is shutting down and must not run anything. */
@@ -132,14 +143,41 @@ export class SandboxConnection {
 		this.tell = tell;
 	}
 
-	/** Whether this is the root session (not a subagent child) and its Sandbox is open. */
+	/** Whether this connection holds an open Sandbox (see `owned`). */
 	get ownsSandbox(): boolean {
 		return this.owned && this.sandbox !== undefined;
 	}
 
 	/** Optional CLIs found in the session's Sandbox; undefined while it is not reachable. */
 	get optionalClis(): string[] | undefined {
-		return this.sandbox?.optionalClis;
+		return this.handle?.optionalClis;
+	}
+
+	/** The Sandbox the session's operations reach now. */
+	get handle(): SandboxHandle | undefined {
+		return this.lookup ? this.lookup() : this.sandbox;
+	}
+
+	/** Makes this a Sandboxed subagent session's link: a Sandbox that ended is never reached, and none is ever opened. */
+	follow(lookup: () => SandboxHandle | undefined, repo: string | undefined, adapterName: string | undefined): void {
+		this.lookup = lookup;
+		this.repo = repo;
+		this.adapterName = adapterName;
+		this.failure = undefined;
+	}
+
+	/**
+	 * Holds a Sandboxed subagent's Sandbox for its Orchestrator session: kept alive and idle-stopped like a root's,
+	 * never replaced, and stopped only by `stop`.
+	 */
+	holdForAgent(ctx: ExtensionContext, sandbox: SandboxHandle): void {
+		this.forAgent = true;
+		this.owned = true;
+		this.sandbox = sandbox;
+		this.adapterName = sandbox.adapterName;
+		this.profile = sandbox.profile;
+		this.failure = undefined;
+		this.attach(ctx, sandbox);
 	}
 
 	async start(ctx: ExtensionContext): Promise<void> {
@@ -192,9 +230,11 @@ export class SandboxConnection {
 				if (!endsAt || this.sandbox !== sandbox || sandbox.id !== id) return;
 				const warn = () => {
 					const minutes = Math.max(1, Math.round((endsAt.getTime() - Date.now()) / 60_000));
-					const message =
-						`The Sandbox ends in about ${minutes} minute${minutes === 1 ? "" : "s"}: the ${adapter.name} adapter caps its life. ` +
-						"Commit and push the work you want to keep now; the next use after its end creates a new Sandbox from the checkout, without the old one's state.";
+					// A Sandboxed subagent's is never replaced.
+					const after = this.forAgent
+						? "Commit the work you want to keep now: after its end, its operations fail and no other Sandbox replaces it."
+						: "Commit and push the work you want to keep now; the next use after its end creates a new Sandbox from the checkout, without the old one's state.";
+					const message = `The Sandbox ends in about ${minutes} minute${minutes === 1 ? "" : "s"}: the ${adapter.name} adapter caps its life. ${after}`;
 					setupLog(ctx)(`pi-sbx · ${message}`, "warning");
 					this.tell?.(message);
 				};
@@ -279,9 +319,9 @@ export class SandboxConnection {
 		}
 	}
 
-	/** After a turn of the root: whether it left uncommitted changes in the Sandbox (undefined: unknown). */
+	/** After a turn of a root session: whether it left uncommitted changes in the Sandbox (undefined: unknown). */
 	recordTurn(ctx: ExtensionContext, uncommitted: boolean | undefined): void {
-		if (this.owned && this.sandbox) this.register(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
+		if (this.owned && !this.forAgent && this.sandbox) this.register(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
 	}
 
 	private keepAlive(ctx: ExtensionContext, sandbox: SandboxHandle) {
@@ -328,12 +368,12 @@ export class SandboxConnection {
 
 	/** Session activity (a prompt submitted, a `!` command): restarts the idle clock and resumes an idle-stopped Sandbox. */
 	touch(): void {
-		this.sandbox?.idle?.touch();
+		this.handle?.idle?.touch();
 	}
 
 	/** Whether the Sandbox is idle-stopped: nothing reached it since it stopped, so nothing in it changed. */
 	get idleStopped(): boolean {
-		return this.sandbox?.idle?.idleStopped ?? false;
+		return this.handle?.idle?.idleStopped ?? false;
 	}
 
 	/** A run of this session started (true) or settled (false). */
@@ -351,7 +391,7 @@ export class SandboxConnection {
 
 	/** A run in progress holds the idle clock, unless it waits on a dialog. */
 	private holdIdleClock() {
-		if (this.running && !this.waiting) this.held ??= this.sandbox?.idle?.hold();
+		if (this.running && !this.waiting) this.held ??= this.handle?.idle?.hold();
 		else {
 			this.held?.();
 			this.held = undefined;
@@ -416,7 +456,7 @@ export class SandboxConnection {
 		return { ...handle, id, optionalClis };
 	}
 
-	/** A child never creates a Sandbox: it uses the root's (from this process, else from its session file) or none. */
+	/** A child of a sandbox-mode root never creates a Sandbox: it uses the root's (from this process, else from its session file) or none. */
 	private parentSandbox(ctx: ExtensionContext, parentId: string): SandboxHandle {
 		const sandbox = sessions.get(parentId);
 		if (sandbox) return sandbox;
@@ -468,8 +508,13 @@ export class SandboxConnection {
 		return notice;
 	}
 
-	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
-	async stop(ctx: ExtensionContext): Promise<void> {
+	/** On the holder's end (see `owned`) the Sandbox is stopped and kept; a child that borrows it leaves it alone. */
+	async stop(
+		ctx: ExtensionContext,
+		warn: (message: string) => void = (message) => void process.stderr.write(`${message}\n`),
+		/** For a Sandboxed subagent's, whose end never waits without limit: `ms` for each step, cut short by `hurry`. */
+		limit?: { ms: number; hurry: AbortSignal },
+	): Promise<void> {
 		sessions.delete(ctx.sessionManager.getSessionId());
 		this.detach();
 		this.unwatchCost();
@@ -479,12 +524,21 @@ export class SandboxConnection {
 		if (!this.owned || !sandbox) return;
 		// Another `pi` may hold it now (the same session resumed elsewhere): only this one's hold ends.
 		this.updateRegistry(ctx, sandbox, false, (entry) => entry.pid === process.pid && delete entry.pid);
-		// Already stopped for inactivity.
-		if (await sandbox.idle?.close()) return;
+		const idle = sandbox.idle?.close() ?? Promise.resolve(false);
 		try {
-			await sandbox.adapter.stop(sandbox.id);
+			// Already stopped for inactivity.
+			if (await (limit ? within(limit.ms, idle, limit.hurry) : idle)) return;
+		} catch {
+			// An idle stop or a resume still under way: a resume would leave it running, so stop it again once over.
+			void idle.then(async () => {
+				if (readEntry(sandbox.adapterName, sandbox.id)?.pid === undefined) await sandbox.adapter.stop(sandbox.id);
+			}).catch((error) => warn(`pi-sbx: could not stop Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : error}`));
+		}
+		try {
+			const stopping = sandbox.adapter.stop(sandbox.id);
+			await (limit ? within(limit.ms, stopping) : stopping);
 		} catch (error) {
-			process.stderr.write(`pi-sbx: could not stop Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : error}\n`);
+			warn(`pi-sbx: could not stop Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : error}`);
 		}
 	}
 
@@ -494,8 +548,8 @@ export class SandboxConnection {
 		operation: (adapter: SandboxAdapter, id: string) => Promise<T>,
 		signal?: AbortSignal,
 	): Promise<T> {
-		const sandbox = this.sandbox;
-		if (!sandbox) throw new SandboxUnreachableError(this.adapterName, this.failure);
+		const sandbox = this.handle;
+		if (!sandbox) throw new SandboxUnreachableError(this.adapterName, this.lookup ? new Error("no Sandbox is open for this agent") : this.failure);
 		const { id } = sandbox;
 		// An operation is activity while it runs (a long command is never stopped), and reaches only a running Sandbox.
 		const release = sandbox.idle?.hold();
@@ -532,7 +586,7 @@ export class SandboxConnection {
 	 * the Sandbox, which resumes an idle-stopped one: work that finds nothing to do does not wait for that.
 	 */
 	async attempt<T>(operation: (adapter: SandboxAdapter, id: string, ready: () => Promise<void>) => Promise<T>): Promise<T | undefined> {
-		const sandbox = this.sandbox;
+		const sandbox = this.handle;
 		if (!sandbox) return undefined;
 		const release = sandbox.idle?.hold();
 		try {

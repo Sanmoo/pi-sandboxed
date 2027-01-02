@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { APPROVE, approvalUi, DECLINE, requester, serialized } from "./approval.ts";
-import { type SandboxConnection, WORKSPACE } from "./sandbox.ts";
+import { type SandboxAccess, WORKSPACE } from "./sandbox.ts";
 import { quotedFromRoot, remote } from "./tools/remote.ts";
 
 const execFileP = promisify(execFile);
@@ -26,13 +26,14 @@ async function approve(ui: ExtensionUIContext, title: string, path: string, chan
 	return undefined;
 }
 
-const hostPath = (ctx: ExtensionContext, path: string) =>
+/** `path` on the host: `~` expanded, relative to the session's directory. */
+export const hostPath = (ctx: ExtensionContext, path: string) =>
 	resolve(ctx.cwd, path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
 const sandboxPath = (path: string) => posix.resolve(WORKSPACE, path);
 const exists = (path: string) => lstat(path).then(() => true, () => false);
 
 /** Copies the host file or directory `source` into the Sandbox directory `destination`; returns its Sandbox path. */
-async function upload(sandbox: SandboxConnection, ctx: ExtensionContext, source: string, destination: string, signal?: AbortSignal) {
+async function upload(sandbox: SandboxAccess, ctx: ExtensionContext, source: string, destination: string, signal?: AbortSignal) {
 	const name = basename(source);
 	if (!name) throw new Error(`Refusing to upload ${source}`);
 	await access(source, constants.R_OK);
@@ -48,7 +49,7 @@ async function upload(sandbox: SandboxConnection, ctx: ExtensionContext, source:
 }
 
 /** Fails unless `source` exists in the Sandbox. */
-async function requireInSandbox(sandbox: SandboxConnection, ctx: ExtensionContext, source: string, signal?: AbortSignal) {
+async function requireInSandbox(sandbox: SandboxAccess, ctx: ExtensionContext, source: string, signal?: AbortSignal) {
 	const { exitCode } = await remote(sandbox, ctx, signal).run(`test -e ${quotedFromRoot(source)} || test -L ${quotedFromRoot(source)}`);
 	if (exitCode !== 0) throw new Error(`${source} does not exist in the Sandbox`);
 }
@@ -56,9 +57,16 @@ async function requireInSandbox(sandbox: SandboxConnection, ctx: ExtensionContex
 /**
  * Writes the Sandbox file or directory `source` to the host path `target`, replacing what is there. The Sandbox is
  * untrusted: the archive is checked and extracted into a private staging dir, links and special files are dropped
- * and modes masked before anything reaches `target`. Returns the dropped paths.
+ * and modes masked before anything reaches `target`, which `mustBeDirectory` requires to be one. Returns the dropped paths.
  */
-async function download(sandbox: SandboxConnection, ctx: ExtensionContext, source: string, target: string, signal?: AbortSignal) {
+export async function download(
+	sandbox: SandboxAccess,
+	ctx: ExtensionContext,
+	source: string,
+	target: string,
+	signal?: AbortSignal,
+	mustBeDirectory = false,
+) {
 	const name = posix.basename(source);
 	if (!name) throw new Error(`Refusing to download ${source}`);
 	const staging = await mkdtemp(join(tmpdir(), "pi-sbx-download-"));
@@ -66,7 +74,7 @@ async function download(sandbox: SandboxConnection, ctx: ExtensionContext, sourc
 		const archive = join(staging, "archive.tar");
 		await sandbox.run(
 			ctx,
-			async (adapter, id) => pipeline(await adapter.receive(id, source), createWriteStream(archive, { mode: 0o600 })),
+			async (adapter, id) => pipeline(await adapter.receive(id, source), createWriteStream(archive, { mode: 0o600 }), { signal }),
 			signal,
 		);
 		const { stdout } = await execFileP("tar", ["-tf", archive], { maxBuffer: 256 * 1024 * 1024 });
@@ -83,6 +91,8 @@ async function download(sandbox: SandboxConnection, ctx: ExtensionContext, sourc
 		const sanitize = async (path: string) => {
 			const info = await lstat(path);
 			if (info.isDirectory()) {
+				// The owner's bits stay, or a later replacement could not remove it.
+				await chmod(path, (info.mode & 0o755) | 0o700);
 				for (const entry of await readdir(path)) await sanitize(join(path, entry));
 			} else if (!info.isFile()) {
 				dropped.push(relative(out, path));
@@ -98,6 +108,9 @@ async function download(sandbox: SandboxConnection, ctx: ExtensionContext, sourc
 			}
 		};
 		await sanitize(join(out, name));
+		// A dropped source must not cost the host what is there.
+		const got = await lstat(join(out, name));
+		if (mustBeDirectory && !got.isDirectory()) throw new Error(`Refusing a Sandbox archive whose ${name} is not a directory`);
 		await mkdir(dirname(target), { recursive: true });
 		await rm(target, { recursive: true, force: true });
 		await cp(join(out, name), target, { recursive: true });
@@ -121,7 +134,7 @@ function noApprover(what: string, command: string) {
 	);
 }
 
-export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxConnection) {
+export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxAccess) {
 	pi.registerTool({
 		name: "request_upload",
 		label: "Request upload",
@@ -148,6 +161,7 @@ export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxConnection) {
 					proposed,
 					"Host path to upload",
 				),
+				ctx,
 			);
 			if (!chosen) return text("The user declined the upload; nothing was transferred.");
 			const uploaded = await upload(sandbox, ctx, hostPath(ctx, chosen), destination, signal);
@@ -188,7 +202,7 @@ export function registerTransfer(pi: ExtensionAPI, sandbox: SandboxConnection) {
 				if (!(await exists(target))) return target;
 				const replace = await ui.confirm(`Replace ${target}?`, `It exists and would be replaced by ${source} from the Sandbox.`);
 				return replace ? target : undefined;
-			});
+			}, ctx);
 			if (!target) return text("The user declined the download; nothing was written on their computer.");
 			const dropped = await download(sandbox, ctx, source, target, signal);
 			return text(`The user saved ${source} to ${target} on their computer.${droppedNote(dropped)}`);

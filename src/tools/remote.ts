@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { Readable } from "node:stream";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "../adapter.ts";
-import { type SandboxConnection, SandboxUnreachableError } from "../sandbox.ts";
+import { type SandboxAccess, SandboxUnreachableError } from "../sandbox.ts";
 import { quote } from "../shell.ts";
 
 
@@ -25,7 +25,7 @@ export interface Remote {
 	settle<T>(execution: Promise<T>): Promise<T>;
 }
 
-export function remote(sandbox: SandboxConnection, ctx: ExtensionContext, signal?: AbortSignal): Remote {
+export function remote(sandbox: SandboxAccess, ctx: ExtensionContext, signal?: AbortSignal): Remote {
 	let unreachable: SandboxUnreachableError | undefined;
 	const through = async <T>(operation: (adapter: SandboxAdapter, id: string) => Promise<T>) => {
 		try {
@@ -47,11 +47,12 @@ export function remote(sandbox: SandboxConnection, ctx: ExtensionContext, signal
 	return {
 		run,
 		async writeFile(absolutePath, content) {
-			const dir = posix.dirname(absolutePath);
 			const temp = `.pi-sbx-write-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-			await through((adapter, id) => adapter.send(id, Readable.from([tarFile(temp, Buffer.from(content))]), dir));
+			// In /tmp, not beside the file: a Sandbox whose commands are not root could not remove it from a directory
+			// it may not write to.
+			await through((adapter, id) => adapter.send(id, Readable.from([tarFile(temp, Buffer.from(content))]), "/tmp"));
 			// `cat >` instead of `mv` so an existing file keeps its inode, mode and owner.
-			const tempPath = quotedFromRoot(posix.join(dir, temp));
+			const tempPath = quotedFromRoot(posix.join("/tmp", temp));
 			const { exitCode, output } = await run(
 				`cat ${tempPath} > ${quotedFromRoot(absolutePath)}; s=$?; rm -f ${tempPath}; exit $s`,
 			);

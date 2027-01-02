@@ -40,10 +40,11 @@ const textOf = (content: string | { type: string; text?: string }[]) =>
 	typeof content === "string" ? content : content.map((c) => c.text ?? "").join("");
 
 /**
- * Scripts the parent to spawn one foreground subagent per entry of `children` (all in one message, so they run
- * in parallel) and each child to run its bash commands in order. Returns each child's bash results.
+ * Scripts the parent to spawn one subagent per entry of `children`, all in one message, and each child to run
+ * its bash commands in order. Returns each child's bash results. Only `background` children run in parallel
+ * (pi-subagents runs foreground calls one at a time); the parent then waits for all of them.
  */
-async function runChildren(h: Seam1, children: Record<string, string[]>) {
+async function runChildren(h: Seam1, children: Record<string, string[]>, { background = false } = {}) {
 	const results: Record<string, ToolResult[]> = Object.fromEntries(Object.keys(children).map((n) => [n, []]));
 	const step: FauxResponseStep = (context) => {
 		const first = context.messages.find((m) => m.role === "user");
@@ -51,13 +52,20 @@ async function runChildren(h: Seam1, children: Record<string, string[]>) {
 		const name = Object.keys(children).find((n) => prompt.includes(`task:${n}`));
 		const toolResults = context.messages.filter((m) => m.role === "toolResult");
 		if (name === undefined) {
+			if (background && toolResults.length === Object.keys(children).length) {
+				const waits = toolResults.map((r) => {
+					const id = /Agent ID: (\S+)/.exec(textOf(r.content))?.[1];
+					return fauxToolCall("get_subagent_result", { agent_id: id!, wait: true });
+				});
+				return fauxAssistantMessage(waits, { stopReason: "toolUse" });
+			}
 			if (toolResults.length > 0) return fauxAssistantMessage(fauxText("parent done"));
 			const spawns = Object.keys(children).map((n) =>
 				fauxToolCall("subagent", {
 					prompt: `task:${n}`,
 					description: `child ${n}`,
 					subagent_type: "general-purpose",
-					run_in_background: false,
+					run_in_background: background,
 				}),
 			);
 			return fauxAssistantMessage(spawns, { stopReason: "toolUse" });
@@ -68,7 +76,7 @@ async function runChildren(h: Seam1, children: Record<string, string[]>) {
 		if (command === undefined) return fauxAssistantMessage(fauxText(`${name} done`));
 		return fauxAssistantMessage(fauxToolCall("bash", { command }), { stopReason: "toolUse" });
 	};
-	const steps = 2 + Object.values(children).reduce((n, commands) => n + commands.length + 1, 0);
+	const steps = (background ? 3 : 2) + Object.values(children).reduce((n, commands) => n + commands.length + 1, 0);
 	h.faux.setResponses(Array(steps).fill(step));
 	await h.session.prompt("go");
 	assert.equal(h.faux.getPendingResponseCount(), 0, "every scripted step was consumed");
@@ -93,10 +101,11 @@ test("parallel subagents see each other's changes in /workspace", async () => {
 	const adapter = createTempDirAdapter();
 	const waitFor = (file: string) => `timeout 10 sh -c 'until [ -f ${file} ]; do sleep 0.05; done' && cat ${file}`;
 	await withSubagents(adapter, async (h) => {
-		const results = await runChildren(h, {
+		const children = {
 			A: ["echo from-a > a.tmp && mv a.tmp a.txt", waitFor("b.txt")],
 			B: ["echo from-b > b.tmp && mv b.tmp b.txt", waitFor("a.txt")],
-		});
+		};
+		const results = await runChildren(h, children, { background: true });
 		assert.match(results.A![1]!.text, /from-b/);
 		assert.match(results.B![1]!.text, /from-a/);
 		assert.equal((await adapter.list()).length, 1);
