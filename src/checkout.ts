@@ -187,7 +187,9 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 
 		const tar = join(temp, "checkout.tar");
 		await run("tar", ["-cf", tar, ...staged.tar]);
-		await adapter.send(id, createReadStream(tar), `/${STAGING}`);
+		// A send that rejects without reading it (a Sandbox destroyed meanwhile) leaves its error to us, not to the process.
+		const archive = createReadStream(tar).on("error", () => {});
+		await adapter.send(id, archive, `/${STAGING}`).finally(() => archive.destroy());
 
 		const script = [
 			"set -e",

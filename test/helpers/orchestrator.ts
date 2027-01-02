@@ -1,5 +1,5 @@
 // An Orchestrator session (Seam 1 without PI_SBX) with the real pi-subagents, whose scripted model also plays every child.
-import { writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type FauxResponseStep, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
@@ -23,6 +23,8 @@ export interface OrchestratorOptions extends Partial<Pick<Seam1Options, "files" 
 	/** The installed extensions, in load order. */
 	installed?: string[];
 	env?: Record<string, string | undefined>;
+	/** Inline extensions, which do not reach subagent children. */
+	extensions?: Seam1Options["extensions"];
 }
 
 export interface SubagentsRecord {
@@ -49,7 +51,7 @@ export async function orchestrate(options: OrchestratorOptions = {}) {
 	writeFileSync(join(configDir, "config.json"), JSON.stringify({ adapter: adapter.name, subagentSandboxes: true, ...options.config }));
 	const cache = tempDir("cache");
 	const h = await startSeam1({
-		extensions: [],
+		extensions: options.extensions ?? [],
 		installed: options.installed ?? [installedDoublePath, subagentsPath],
 		files: options.files,
 		ui: options.ui,
@@ -147,6 +149,22 @@ export async function orchestrate(options: OrchestratorOptions = {}) {
 		local,
 		idOf,
 		wait,
+		/** Closes the orchestrator as quitting Pi does, resolving once every extension is done. */
+		close: () => h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }),
+		/** Resolves once `ready` holds. */
+		async until(ready: () => boolean | Promise<boolean>, what = "condition") {
+			const deadline = Date.now() + 15_000;
+			while (!(await ready())) {
+				if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+		},
+		/** The state of each Sandbox left. */
+		states: async () => (await adapter.list()).map((s) => s.state),
+		anchors() {
+			const dir = join(cache, "pi-sbx", "anchors");
+			return existsSync(dir) ? readdirSync(dir) : [];
+		},
 		async dispose() {
 			await h.dispose();
 		},
