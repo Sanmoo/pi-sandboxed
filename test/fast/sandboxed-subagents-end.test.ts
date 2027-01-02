@@ -8,10 +8,8 @@ import { list } from "../../src/list.ts";
 import { readEntries } from "../../src/registry.ts";
 import { git } from "../helpers/git-repo.ts";
 import { installedDoublePath } from "../helpers/installed-double.ts";
-import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator } from "../helpers/orchestrator.ts";
+import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator, gone, kept, commit } from "../helpers/orchestrator.ts";
 import { tempDir } from "../helpers/temp.ts";
-
-const commit = (who: string) => `echo ${who} > quem && git add quem && git commit -qm ${who}`;
 
 /** One launch on `t/1`; the agent's id. */
 async function launch(o: Orchestrator, name: string, steps: Parameters<Orchestrator["sandboxed"]>[1], repo: string, args: Record<string, unknown> = {}) {
@@ -23,15 +21,6 @@ function spawn(o: Orchestrator, name: string, steps: Parameters<Orchestrator["sa
 }
 
 const ref = (repo: string, id: string, path = "quem") => git(repo, "show", `refs/sbx/${id}/t/1:${path}`);
-
-async function gone(o: Orchestrator) {
-	await o.until(async () => (await o.adapter.list()).length === 0 && o.anchors().length === 0 && readEntries().length === 0, "the Sandbox to be deleted");
-}
-
-async function kept(o: Orchestrator) {
-	await o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0 && readEntries()[0]?.pid === undefined, "the Sandbox to be kept");
-	assert.equal((await o.adapter.list()).length, 1);
-}
 
 test("an agent that committed everything leaves no Sandbox, anchor or registry entry", async () => {
 	const repo = targetRepo();

@@ -10,7 +10,7 @@ import { git } from "../helpers/git-repo.ts";
 import { hostBashOverridePath } from "../helpers/host-bash-override.ts";
 import { hostTouchPath } from "../helpers/host-touch.ts";
 import { installedDoublePath } from "../helpers/installed-double.ts";
-import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator } from "../helpers/orchestrator.ts";
+import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator, commit } from "../helpers/orchestrator.ts";
 import { resetRootOnlyDouble, rootOnlyDoublePath } from "../helpers/root-only-double.ts";
 import { skillsHome, writeSkill } from "../helpers/skills.ts";
 import { createTempDirAdapter, type TempDirAdapter } from "../helpers/temp-dir-adapter.ts";
@@ -34,8 +34,6 @@ function spawn(o: Orchestrator, name: string, steps: string[], repo: string) {
 	const { args } = o.sandboxed(name, steps, { repo, branch: "t/1" });
 	return ["sandbox_subagent", args] as const;
 }
-
-const commit = (who: string) => `echo ${who} > quem && git add quem && git commit -qm ${who}`;
 
 test("two launches in one message each work in their own Sandbox, and their commits come back under their ids", async () => {
 	const repo = targetRepo();

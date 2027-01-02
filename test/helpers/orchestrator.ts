@@ -3,6 +3,7 @@ import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type FauxResponseStep, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { readEntries } from "../../src/registry.ts";
 import { git } from "./git-repo.ts";
 import { installDouble, installedDoublePath } from "./installed-double.ts";
 import { type Seam1, type Seam1Options, startSeam1 } from "./seam1.ts";
@@ -200,3 +201,14 @@ export function targetRepo(files: Record<string, string> = { README: "target\n" 
 	git(repo, "branch", "t/1");
 	return repo;
 }
+
+/** A command that commits `who`, in the file `quem`. */
+export const commit = (who: string) => `echo ${who} > quem && git add quem && git commit -qm ${who}`;
+
+/** Resolves once no Sandbox, anchor or registry entry is left. */
+export const gone = (o: Orchestrator) =>
+	o.until(async () => (await o.adapter.list()).length === 0 && o.anchors().length === 0 && readEntries().length === 0, "the Sandbox to be deleted");
+
+/** Resolves once the one Sandbox is stopped and held by no `pi`. */
+export const kept = (o: Orchestrator) =>
+	o.until(async () => (await o.states()).join() === "stopped" && o.anchors().length === 0 && readEntries()[0]?.pid === undefined, "the Sandbox to be kept");

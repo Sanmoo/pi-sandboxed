@@ -6,8 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { readEntries } from "../../src/registry.ts";
-import { type Orchestrator, targetRepo, withOrchestrator } from "../helpers/orchestrator.ts";
+import { type Orchestrator, targetRepo, withOrchestrator, gone, kept } from "../helpers/orchestrator.ts";
 import { tempDir } from "../helpers/temp.ts";
 
 type Steps = Parameters<Orchestrator["sandboxed"]>[1];
@@ -25,10 +24,6 @@ const write = (path: string, content: string) => ({ name: "write", args: { path,
 /** The double runs commands on the host: they reach the Outbox relative to /workspace. */
 const RELATIVE_OUTBOX = "../outbox";
 
-const gone = (o: Orchestrator) =>
-	o.until(async () => (await o.adapter.list()).length === 0 && o.anchors().length === 0 && readEntries().length === 0, "the Sandbox to be deleted");
-const kept = (o: Orchestrator) =>
-	o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0 && readEntries()[0]?.pid === undefined, "the Sandbox to be kept");
 
 function hostFiles() {
 	const dir = tempDir("inputs");

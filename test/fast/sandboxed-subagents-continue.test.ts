@@ -8,7 +8,7 @@ import { list } from "../../src/list.ts";
 import { readEntries, updateEntry } from "../../src/registry.ts";
 import { git } from "../helpers/git-repo.ts";
 import { resetRootOnlyDouble, rootOnlyDoublePath } from "../helpers/root-only-double.ts";
-import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator } from "../helpers/orchestrator.ts";
+import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator, gone, kept } from "../helpers/orchestrator.ts";
 import { tempDir } from "../helpers/temp.ts";
 
 type Steps = Parameters<Orchestrator["sandboxed"]>[1];
@@ -22,10 +22,6 @@ const again = (o: Orchestrator, name: string, steps: Steps, id: string, args: Re
 const shown = (repo: string, id: string) => git(repo, "show", `refs/sbx/${id}/t/1:x`);
 const x = (o: Orchestrator) => readFileSync(o.adapter.hostPath("sbx-1", "/workspace/x"), "utf8");
 
-const gone = (o: Orchestrator) =>
-	o.until(async () => (await o.adapter.list()).length === 0 && o.anchors().length === 0 && readEntries().length === 0, "the Sandbox to be deleted");
-const kept = (o: Orchestrator) =>
-	o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0 && readEntries()[0]?.pid === undefined, "the Sandbox to be kept");
 
 /** An agent on `repo` that leaves `x` uncommitted and is stopped; resolves with its id, its Sandbox still ending. */
 async function stopped(o: Orchestrator, repo: string, args: Record<string, unknown> = {}) {

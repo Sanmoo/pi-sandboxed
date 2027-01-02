@@ -12,12 +12,10 @@ import { readEntries, updateEntry } from "../../src/registry.ts";
 import { githubConfigDir } from "../helpers/github.ts";
 import { git } from "../helpers/git-repo.ts";
 import { installedDoublePath } from "../helpers/installed-double.ts";
-import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator } from "../helpers/orchestrator.ts";
+import { type Orchestrator, subagentsPath, targetRepo, withOrchestrator, commit } from "../helpers/orchestrator.ts";
 import { startSeam1 } from "../helpers/seam1.ts";
 import { createTempDirAdapter } from "../helpers/temp-dir-adapter.ts";
 import { tempDir } from "../helpers/temp.ts";
-
-const commit = (who: string) => `echo ${who} > quem && git add quem && git commit -qm ${who}`;
 
 /** One launch, on `t/1` unless `args` says otherwise; the agent's id. */
 async function launch(o: Orchestrator, name: string, steps: Parameters<Orchestrator["sandboxed"]>[1], repo: string, args: Record<string, unknown> = {}) {
