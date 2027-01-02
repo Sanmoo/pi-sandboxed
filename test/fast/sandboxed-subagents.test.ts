@@ -248,6 +248,17 @@ test("a Sandbox that ends under an agent is not replaced: its operations fail", 
 	});
 });
 
+test("near its end, an agent is warned that no other Sandbox will replace its own", async () => {
+	const repo = targetRepo();
+	await withOrchestrator({}, async (o) => {
+		o.adapter.endsAt = async () => new Date(Date.now() + 4 * 60_000);
+		await o.wait(o.idOf((await o.calls(o.sandboxed("A", [], { repo, branch: "t/1" })))[0]!));
+		const warning = o.ui.notifications.find((n) => n.message.includes("The Sandbox ends in about 4 minutes"));
+		assert.match(warning!.message, /its operations fail and no other Sandbox replaces it/);
+		assert.doesNotMatch(warning!.message, /creates a new Sandbox/);
+	});
+});
+
 test("the agent's host tools ask in the orchestrator's UI and run where Pi was opened; other extensions' stay refused", async () => {
 	const repo = targetRepo();
 	const agent = "---\ndescription: d\ntools: bash, read, host_bash, host_touch, TaskExecute\n---\nWork.\n";

@@ -228,9 +228,11 @@ export class SandboxConnection {
 				if (!endsAt || this.sandbox !== sandbox || sandbox.id !== id) return;
 				const warn = () => {
 					const minutes = Math.max(1, Math.round((endsAt.getTime() - Date.now()) / 60_000));
-					const message =
-						`The Sandbox ends in about ${minutes} minute${minutes === 1 ? "" : "s"}: the ${adapter.name} adapter caps its life. ` +
-						"Commit and push the work you want to keep now; the next use after its end creates a new Sandbox from the checkout, without the old one's state.";
+					// A Sandboxed subagent's is never replaced.
+					const after = this.forAgent
+						? "Commit the work you want to keep now: after its end, its operations fail and no other Sandbox replaces it."
+						: "Commit and push the work you want to keep now; the next use after its end creates a new Sandbox from the checkout, without the old one's state.";
+					const message = `The Sandbox ends in about ${minutes} minute${minutes === 1 ? "" : "s"}: the ${adapter.name} adapter caps its life. ${after}`;
 					setupLog(ctx)(`pi-sbx · ${message}`, "warning");
 					this.tell?.(message);
 				};
