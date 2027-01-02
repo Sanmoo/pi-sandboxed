@@ -67,6 +67,13 @@ const git = async (cwd: string, ...args: string[]) =>
 const gitOrUndefined = (cwd: string, ...args: string[]) => git(cwd, ...args).then((out) => out.trim(), () => undefined);
 const nulList = (out: string) => out.split("\0").filter(Boolean);
 
+/** Sends the tar file `path` into `directory` of the Sandbox. */
+export function sendArchive(adapter: SandboxAdapter, id: string, path: string, directory: string): Promise<void> {
+	// A send that rejects without reading it (a Sandbox destroyed meanwhile) leaves its error to us, not to the process.
+	const archive = createReadStream(path).on("error", () => {});
+	return adapter.send(id, archive, directory).finally(() => archive.destroy());
+}
+
 /** What goes to the Sandbox and what is done with it there; script paths are relative to `/`. */
 interface Staged {
 	/** `tar` arguments naming what goes. */
@@ -187,9 +194,7 @@ export async function copyCheckout(adapter: SandboxAdapter, id: string, source: 
 
 		const tar = join(temp, "checkout.tar");
 		await run("tar", ["-cf", tar, ...staged.tar]);
-		// A send that rejects without reading it (a Sandbox destroyed meanwhile) leaves its error to us, not to the process.
-		const archive = createReadStream(tar).on("error", () => {});
-		await adapter.send(id, archive, `/${STAGING}`).finally(() => archive.destroy());
+		await sendArchive(adapter, id, tar, `/${STAGING}`);
 
 		const script = [
 			"set -e",

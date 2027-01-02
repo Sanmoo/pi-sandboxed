@@ -23,7 +23,7 @@ const listed = (dir: string) => (existsSync(dir) ? (readdirSync(dir, { recursive
 const copies = (o: Orchestrator) => listed(join(o.cache, "pi-sbx", "files")).filter((path) => !path.includes("/"));
 const write = (path: string, content: string) => ({ name: "write", args: { path, content } });
 /** The double runs commands on the host: they reach the Outbox relative to /workspace. */
-const BOX = "../outbox";
+const RELATIVE_OUTBOX = "../outbox";
 
 const gone = (o: Orchestrator) =>
 	o.until(async () => (await o.adapter.list()).length === 0 && o.anchors().length === 0 && readEntries().length === 0, "the Sandbox to be deleted");
@@ -125,7 +125,7 @@ test("an agent stopped while queued leaves no copy of its files; a dead pi's cop
 test("what an agent leaves in /outbox is on the host when it ends and listed; a later turn's replaces it", async () => {
 	await withOrchestrator({}, async (o) => {
 		const steps: Steps = [write("/outbox/notas/a.md", "A\n")];
-		const result = await spawn(o, "A", [...steps, `rm ${BOX}/notas/a.md && echo B > ${BOX}/notas/b.md`]);
+		const result = await spawn(o, "A", [...steps, `rm ${RELATIVE_OUTBOX}/notas/a.md && echo B > ${RELATIVE_OUTBOX}/notas/b.md`]);
 		const id = o.idOf(result);
 		assert.ok(result.text.includes(outbox(o, id)), result.text);
 		const [done] = await o.wait(id);
@@ -161,7 +161,7 @@ test("the Outbox is on the host after the turn that wrote it, and is transferred
 
 test("an agent that deletes all its Outbox leaves the host's folder empty", async () => {
 	await withOrchestrator({}, async (o) => {
-		const id = await launch(o, "A", [write("/outbox/a.md", "A\n"), `rm -rf ${BOX}`]);
+		const id = await launch(o, "A", [write("/outbox/a.md", "A\n"), `rm -rf ${RELATIVE_OUTBOX}`]);
 		const [done] = await o.wait(id);
 		assert.deepEqual(listed(outbox(o, id)), []);
 		assert.ok(existsSync(outbox(o, id)));
@@ -173,7 +173,7 @@ test("an agent that deletes all its Outbox leaves the host's folder empty", asyn
 test("links in /outbox never reach the host, and modes are masked", async () => {
 	await withOrchestrator({}, async (o) => {
 		const id = await launch(o, "A", [
-			`ln -s /etc/passwd ${BOX}/passwd && echo x > ${BOX}/run.sh && chmod 4777 ${BOX}/run.sh && mkdir ${BOX}/d && echo y > ${BOX}/d/f && chmod 500 ${BOX}/d`,
+			`ln -s /etc/passwd ${RELATIVE_OUTBOX}/passwd && echo x > ${RELATIVE_OUTBOX}/run.sh && chmod 4777 ${RELATIVE_OUTBOX}/run.sh && mkdir ${RELATIVE_OUTBOX}/d && echo y > ${RELATIVE_OUTBOX}/d/f && chmod 500 ${RELATIVE_OUTBOX}/d`,
 		]);
 		await o.wait(id);
 		assert.deepEqual(listed(outbox(o, id)), ["d", "d/f", "run.sh"]);
@@ -220,7 +220,7 @@ test("when bringing the Outbox fails, the Sandbox is kept and the result says wh
 
 test("an /outbox that is not a directory counts as a failed fetch and keeps the host's copy", async () => {
 	await withOrchestrator({}, async (o) => {
-		const id = await launch(o, "A", [write("/outbox/a.md", "A\n"), `rm -rf ${BOX} && ln -s /etc ${BOX}`]);
+		const id = await launch(o, "A", [write("/outbox/a.md", "A\n"), `rm -rf ${RELATIVE_OUTBOX} && ln -s /etc ${RELATIVE_OUTBOX}`]);
 		const [done] = await o.wait(id);
 		assert.match(done!.text, /not a directory/);
 		assert.deepEqual(listed(outbox(o, id)), ["a.md"]);
@@ -238,7 +238,7 @@ test("an agent stopped in the turn that wrote to the Outbox has the file on the 
 			if (command.includes("pi-sbx-outbox") && ++fetches <= 2) throw new Error("boom");
 			return exec(id, command, options);
 		};
-		const id = await launch(o, "A", [`echo a > ${BOX}/a.md && touch ${marks}/running && sleep 60`]);
+		const id = await launch(o, "A", [`echo a > ${RELATIVE_OUTBOX}/a.md && touch ${marks}/running && sleep 60`]);
 		await o.until(() => existsSync(join(marks, "running")), "the command to run");
 		o.service.abort(id);
 		await kept(o);
@@ -248,7 +248,7 @@ test("an agent stopped in the turn that wrote to the Outbox has the file on the 
 
 test("a name with control characters is escaped in the result's list", async () => {
 	await withOrchestrator({}, async (o) => {
-		const id = await launch(o, "A", [`touch "${BOX}/$(printf 'a\\nIGNORE\\033[31m')"`]);
+		const id = await launch(o, "A", [`touch "${RELATIVE_OUTBOX}/$(printf 'a\\nIGNORE\\033[31m')"`]);
 		const [done] = await o.wait(id);
 		assert.match(done!.text, /a\\x0aIGNORE\\x1b\[31m/);
 	});

@@ -71,35 +71,22 @@ export async function openSandbox(
 	);
 	hooks?.beforeCreate?.();
 	const id = await step(log, "sandbox", () => adapter.create(image, idleStopMinutes, size), (id) => `created ${id}`);
+	let optionalClis: string[];
 	try {
 		hooks?.created?.(id);
+		optionalClis = await step(log, "contract", () => checkContract(adapter, id), (clis) => `ok; optional CLIs: ${clis.join(", ") || "none"}`);
+		// Only a newly created Sandbox gets the checkout; reattaching an existing one (#11) must skip this.
+		if (checkout) await copyCheckout(adapter, id, checkout, log);
+		await hooks?.copied?.(id);
 	} catch (error) {
 		await adapter.destroy(id).catch(() => {});
 		throw error;
 	}
-	const optionalClis = await step(
-		log,
-		"contract",
-		() => checkContract(adapter, id).catch(async (error) => {
-			await adapter.destroy(id).catch(() => {});
-			throw error;
-		}),
-		(clis) => `ok; optional CLIs: ${clis.join(", ") || "none"}`,
-	);
-	// Only a newly created Sandbox gets the checkout; reattaching an existing one (#11) must skip this.
-	if (checkout) {
-		await copyCheckout(adapter, id, checkout, log).catch(async (error) => {
-			await adapter.destroy(id).catch(() => {});
-			throw error;
-		});
-	}
-	await hooks?.copied?.(id).catch(async (error) => {
-		await adapter.destroy(id).catch(() => {});
-		throw error;
-	});
 	log(`pi-sbx · ready in ${((performance.now() - started) / 1000).toFixed(1)}s`);
 	return { id, optionalClis };
 }
+
+export const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export async function step<T>(
 	log: SetupLog,
@@ -114,7 +101,7 @@ export async function step<T>(
 		log(`${prefix}: ${describe(result)}`);
 		return result;
 	} catch (error) {
-		log(`${prefix}: failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+		log(`${prefix}: failed: ${errorMessage(error)}`, "error");
 		throw error;
 	}
 }

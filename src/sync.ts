@@ -30,7 +30,7 @@ export interface SyncRequest {
 }
 
 /** Something in the Sandbox that destroying it would lose; `detached` is a commit no branch reaches. */
-export type Leftover = "uncommitted" | "detached" | "stash" | "submodule";
+export type Unsaved = "uncommitted" | "detached" | "stash" | "submodule";
 
 export interface SyncResult {
 	ok: boolean;
@@ -39,7 +39,7 @@ export interface SyncResult {
 	/** Whether /workspace has uncommitted changes; absent when the Sandbox could not be asked. */
 	uncommitted?: boolean;
 	/** Over /workspace and every worktree; absent when unknown, which is not the same as nothing. */
-	leftovers?: Leftover[];
+	unsaved?: Unsaved[];
 }
 
 /** In the Sandbox's repository: the bundle being transferred, and the remote-tracking refs seen at the last sync. */
@@ -123,7 +123,7 @@ export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionCont
 		const report = (await script(REPORT)).split("\n");
 		result.uncommitted = report.includes("uncommitted");
 		if (report.includes("checked")) {
-			result.leftovers = (["uncommitted", "detached", "stash", "submodule"] as const).filter((left) => report.includes(`left ${left}`));
+			result.unsaved = (["uncommitted", "detached", "stash", "submodule"] as const).filter((left) => report.includes(`left ${left}`));
 		}
 		sandbox.recordTurn(ctx, result.uncommitted);
 		const moved = await movedBranches(report);

@@ -101,7 +101,8 @@ export class SandboxConnection {
 	private lookup?: () => SandboxHandle | undefined;
 	/** The launch's repository, in a Sandboxed subagent's session, whose own directory is not a checkout. */
 	repo?: string;
-	/** Only the root session owns (and stops) its Sandbox; children only borrow it. */
+	/** This connection holds its Sandbox, and so stops it: a root session's, or an Orchestrator session's for a Sandboxed
+	 * subagent. A child only borrows one. */
 	private owned = false;
 	/** Held for a Sandboxed subagent, whose registry entry names no session. */
 	private forAgent = false;
@@ -142,7 +143,7 @@ export class SandboxConnection {
 		this.tell = tell;
 	}
 
-	/** Whether this is the root session (not a subagent child) and its Sandbox is open. */
+	/** Whether this connection holds an open Sandbox (see `owned`). */
 	get ownsSandbox(): boolean {
 		return this.owned && this.sandbox !== undefined;
 	}
@@ -318,7 +319,7 @@ export class SandboxConnection {
 		}
 	}
 
-	/** After a turn of the root: whether it left uncommitted changes in the Sandbox (undefined: unknown). */
+	/** After a turn of a root session: whether it left uncommitted changes in the Sandbox (undefined: unknown). */
 	recordTurn(ctx: ExtensionContext, uncommitted: boolean | undefined): void {
 		if (this.owned && !this.forAgent && this.sandbox) this.register(ctx, this.sandbox, (entry) => (entry.uncommitted = uncommitted));
 	}
@@ -455,7 +456,7 @@ export class SandboxConnection {
 		return { ...handle, id, optionalClis };
 	}
 
-	/** A child never creates a Sandbox: it uses the root's (from this process, else from its session file) or none. */
+	/** A child of a sandbox-mode root never creates a Sandbox: it uses the root's (from this process, else from its session file) or none. */
 	private parentSandbox(ctx: ExtensionContext, parentId: string): SandboxHandle {
 		const sandbox = sessions.get(parentId);
 		if (sandbox) return sandbox;
@@ -507,7 +508,7 @@ export class SandboxConnection {
 		return notice;
 	}
 
-	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
+	/** On the holder's end (see `owned`) the Sandbox is stopped and kept; a child that borrows it leaves it alone. */
 	async stop(
 		ctx: ExtensionContext,
 		warn: (message: string) => void = (message) => void process.stderr.write(`${message}\n`),

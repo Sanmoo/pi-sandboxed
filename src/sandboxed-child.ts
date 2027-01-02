@@ -12,6 +12,7 @@ import { registerHostBash } from "./host-bash.ts";
 import { guardToolCalls } from "./host-namespaces.ts";
 import { mirrorPromptedPaths } from "./mirror.ts";
 import { parentSessionId, SandboxConnection, UNRESOLVED_ADAPTER, WORKSPACE } from "./sandbox.ts";
+import { errorMessage } from "./setup.ts";
 import { bashOperations, sandboxBashTool } from "./tools/bash.ts";
 import { sandboxEditTool, sandboxFindTool, sandboxLsTool, sandboxReadTool, sandboxWriteTool } from "./tools/files.ts";
 import { sandboxGrepTool } from "./tools/grep.ts";
@@ -55,8 +56,6 @@ export const agentLinks = shared("pi-sandboxed:subagent-sandboxes", () => new Ma
 /** Child sessions that loaded this extension and finished setting up their tools. */
 export const confirmedChildren = shared("pi-sandboxed:confirmed-children", () => new Set<string>());
 
-const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 export function registerSandboxedChild(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		// A reopened child session may run elsewhere than the anchor it records.
@@ -66,7 +65,7 @@ export function registerSandboxedChild(pi: ExtensionAPI) {
 				setUp(pi, ctx, anchor);
 			} catch (error) {
 				// The guard is registered first, so no host tool runs whatever failed after it.
-				agentLinks.get(anchor)?.fail(`could not set up the agent's tools: ${text(error)}`);
+				agentLinks.get(anchor)?.fail(`could not set up the agent's tools: ${errorMessage(error)}`);
 			}
 		}
 		if (parentSessionId(ctx) !== undefined) confirmedChildren.add(ctx.sessionManager.getSessionId());

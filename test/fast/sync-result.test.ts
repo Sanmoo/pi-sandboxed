@@ -75,18 +75,18 @@ test("a commit comes back under the chosen prefix and the result says so; unmove
 	await withSandbox(async (s) => {
 		git(s.repo, "branch", "base", "HEAD~1");
 		await recopy(s, "t/1", git(s.repo, "rev-parse", "HEAD"), { base: git(s.repo, "rev-parse", "base") });
-		assert.deepEqual(await s.sync(), { ok: true, moved: [], uncommitted: false, leftovers: [] });
+		assert.deepEqual(await s.sync(), { ok: true, moved: [], uncommitted: false, unsaved: [] });
 
 		await s.sh(commit("four"));
 		const four = git(s.ws, "rev-parse", "HEAD");
-		assert.deepEqual(await s.sync(), { ok: true, moved: [{ branch: "t/1", commit: four }], uncommitted: false, leftovers: [] });
+		assert.deepEqual(await s.sync(), { ok: true, moved: [{ branch: "t/1", commit: four }], uncommitted: false, unsaved: [] });
 		assert.equal(git(s.repo, "rev-parse", "refs/sbx/x/t/1"), four);
 		assert.equal(git(s.repo, "for-each-ref", "--format=%(refname)", "refs/sbx"), "refs/sbx/x/t/1");
 		assert.deepEqual(s.warnings, []);
 	});
 });
 
-const leftoverCases: [string, string, string[], boolean][] = [
+const unsavedCases: [string, string, string[], boolean][] = [
 	["a new file", "echo draft > draft.txt", ["uncommitted"], true],
 	["a stash over a clean tree", `echo more >> a.txt && ${GIT} stash -q -u`, ["stash"], false],
 	["a commit on a detached HEAD", `git checkout -q --detach && ${commit("loose")}`, ["detached"], false],
@@ -105,24 +105,24 @@ const leftoverCases: [string, string, string[], boolean][] = [
 	["a worktree whose directory is gone", "git worktree add -q ../gone -b gone && rm -rf ../gone", [], false],
 ];
 
-for (const [what, command, leftovers, uncommitted] of leftoverCases) {
+for (const [what, command, unsaved, uncommitted] of unsavedCases) {
 	test(`the result and the registry after ${what}`, async () => {
 		await withSandbox(async (s) => {
 			await s.sh(`git add -A && ${GIT} commit -qm copied`);
 			await s.sh(command);
 			const result = await s.sync();
 			assert.equal(result.ok, true, s.warnings.join("\n"));
-			assert.deepEqual(result.leftovers, leftovers);
+			assert.deepEqual(result.unsaved, unsaved);
 			assert.equal(result.uncommitted, uncommitted);
 			assert.equal(readEntry("double", "sbx-1")?.uncommitted, uncommitted, "the registry: only /workspace's changes");
 		});
 	});
 }
 
-test("nothing is left over once the work is committed on a branch", async () => {
+test("nothing is unsaved once the work is committed on a branch", async () => {
 	await withSandbox(async (s) => {
 		await s.sh(`git add -A && ${GIT} commit -qm copied && ${commit("four")}`);
-		assert.deepEqual((await s.sync()).leftovers, []);
+		assert.deepEqual((await s.sync()).unsaved, []);
 	});
 });
 

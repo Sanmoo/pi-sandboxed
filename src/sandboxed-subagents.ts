@@ -2,7 +2,7 @@
 // that works in a Sandbox of its own, opened from a branch of a host repository. The agent's model loop stays in this
 // process; pi-subagents asks this provider for its directory (an anchor) when it starts, which is when the Sandbox opens.
 import { execFile, execFileSync } from "node:child_process";
-import { createReadStream, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Workspace, WorkspaceDisposeOutcome, WorkspaceDisposeResult, WorkspaceProvider, WorkspacePrepareContext } from "@gotgenes/pi-subagents";
@@ -11,7 +11,7 @@ import type { SandboxAdapter } from "./adapter.ts";
 import { OUTBOX, outboxDir, outboxReport, packFiles, printable, resolveFiles, syncOutbox } from "./agent-files.ts";
 import { createAnchor, isAnchored, removeAnchor, removeDeadLeftovers } from "./anchor.ts";
 import { registerRootUi, serialized } from "./approval.ts";
-import { type CheckoutSource, checkoutSource, NO_HOOKS } from "./checkout.ts";
+import { type CheckoutSource, checkoutSource, NO_HOOKS, sendArchive } from "./checkout.ts";
 import { readConfig } from "./config.ts";
 import { requireAdapterConsent, requireLambdaMicrovmSizeConsent } from "./consent.ts";
 import { githubCredentialStatus } from "./github.ts";
@@ -19,8 +19,8 @@ import { type ResolvedProfile, resolveProfile } from "./profile.ts";
 import { deleteEntry, pidAlive, readEntries, readEntry, type RegistryAgent, type RegistryEntry, updateEntry } from "./registry.ts";
 import { parentSessionId, SandboxConnection } from "./sandbox.ts";
 import { type AgentLink, agentLinks, confirmedChildren } from "./sandboxed-child.ts";
-import { openSandbox, type SetupLog, step } from "./setup.ts";
-import { type Leftover, type SyncResult, syncCommits, within } from "./sync.ts";
+import { errorMessage, openSandbox, type SetupLog, setupLog, step } from "./setup.ts";
+import { type Unsaved, type SyncResult, syncCommits, within } from "./sync.ts";
 import { hostPath } from "./transfer.ts";
 
 const TOOL = "sandbox_subagent";
@@ -34,7 +34,7 @@ interface SubagentsService {
 }
 
 /** A launch, fixed when it was asked for: the branches are commits by then. */
-interface Request {
+interface Launch {
 	description: string;
 	repo: string;
 	branch: string;
@@ -57,10 +57,9 @@ type AgentSync = SyncResult & { outbox?: string };
 /** One Sandbox, across adapters. */
 const sandboxKey = (adapter: string, id: string) => `${adapter}:${id}`;
 
-const dropPack = ({ pack }: Request) => rmSync(pack.dir, { recursive: true, force: true });
+const dropPack = ({ pack }: Launch) => rmSync(pack.dir, { recursive: true, force: true });
 
 const run = promisify(execFile);
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** How long the last sync of an agent may take; its Sandbox is kept when it does not finish. */
 const LAST_SYNC_MS = 60_000;
@@ -69,10 +68,10 @@ const STEP_MS = 30_000;
 /** A create takes longer than those, and one given up on leaves a Sandbox this `pi` may not live to destroy. */
 const CREATE_MS = 60_000;
 
-const LEFT: Record<Leftover, string> = { uncommitted: "uncommitted changes", detached: "commits outside a branch", stash: "a stash", submodule: "unsaved work in a submodule" };
+const LEFT: Record<Unsaved, string> = { uncommitted: "uncommitted changes", detached: "commits outside a branch", stash: "a stash", submodule: "unsaved work in a submodule" };
 
 /** Whether destroying the Sandbox would lose nothing; what a sync could not find out counts as something to lose. */
-const nothingLeft = (sync: AgentSync) => sync.ok && sync.leftovers?.length === 0 && sync.outbox === undefined;
+const nothingLeft = (sync: AgentSync) => sync.ok && sync.unsaved?.length === 0 && sync.outbox === undefined;
 
 const STOPPED = "the agent was stopped";
 
@@ -99,7 +98,7 @@ class SandboxedAgent implements AgentLink {
 	private held?: SandboxConnection;
 	confirmed = false;
 	private tell?: (message: string) => void;
-	private readonly request: Request;
+	private readonly request: Launch;
 	private readonly service: SubagentsService;
 	/** The session is closing, or this agent's life ended: nothing more is opened. */
 	private closed = false;
@@ -117,16 +116,16 @@ class SandboxedAgent implements AgentLink {
 	private ending?: Promise<void>;
 	private discarding?: Promise<void>;
 	/** What the last turn's sync found. */
-	private turn?: AgentSync;
+	private lastTurn?: AgentSync;
 	/** The state of `/outbox` the host's folder holds. */
-	private brought?: string;
+	private hostOutbox?: string;
 	/** The syncs, one at a time: a turn's and the last one use the same files in the Sandbox. */
 	private syncs: Promise<unknown> = Promise.resolve();
 	private readonly deadline = new AbortController();
 	/** The orchestrator's terminal is gone: there is no time to wait for anything but the stop. */
 	private readonly hangup: AbortSignal;
 
-	constructor(id: string, request: Request, service: SubagentsService, orchestrator: ExtensionContext, hangup: AbortSignal) {
+	constructor(id: string, request: Launch, service: SubagentsService, orchestrator: ExtensionContext, hangup: AbortSignal) {
 		this.hangup = hangup;
 		this.id = id;
 		this.request = request;
@@ -176,6 +175,11 @@ class SandboxedAgent implements AgentLink {
 	get sandbox() {
 		const id = this.request.kept?.sandboxId ?? this.sandboxId;
 		return id === undefined ? undefined : sandboxKey(this.adapterName, id);
+	}
+
+	/** That Sandbox as a message names it. */
+	get sandboxName() {
+		return `${this.adapterName} ${this.request.kept?.sandboxId ?? this.sandboxId}`;
 	}
 
 	/** Still uses its Sandbox: queued, running or waiting for an answer, and its end not under way. */
@@ -233,7 +237,7 @@ class SandboxedAgent implements AgentLink {
 	async syncTurn() {
 		// An idle-stopped Sandbox had nothing reach it: nothing to sync, and no reason to resume it.
 		if (this.closed || !this.connection?.handle || this.connection.idleStopped) return;
-		await this.sync((result) => (this.turn = result));
+		await this.sync((result) => (this.lastTurn = result));
 	}
 
 	private sync(done: (result: AgentSync) => void = () => {}): Promise<AgentSync> {
@@ -241,11 +245,11 @@ class SandboxedAgent implements AgentLink {
 		const next = this.syncs.then(async () => {
 			const result: AgentSync = await syncCommits(this.held!, this.ctx, { repo: this.request.repo, prefix: this.prefix, signal });
 			try {
-				this.brought = await syncOutbox(this.held!, this.ctx, this.prefix, this.brought, signal);
+				this.hostOutbox = await syncOutbox(this.held!, this.ctx, this.prefix, this.hostOutbox, signal);
 			} catch (error) {
 				// The host's folder may be half written.
-				this.brought = undefined;
-				result.outbox = message(error).slice(0, 500);
+				this.hostOutbox = undefined;
+				result.outbox = errorMessage(error).slice(0, 500);
 				this.log(`pi-sbx · outbox: could not bring it to the host: ${result.outbox}`, "warning");
 			}
 			if (result.uncommitted !== undefined) this.writeEntry((entry) => (entry.uncommitted = result.uncommitted));
@@ -309,7 +313,7 @@ class SandboxedAgent implements AgentLink {
 			await this.discard();
 			// The anchor may not have existed yet when a discard already under way looked for it.
 			this.removeAnchor();
-			throw new Error(failedStep ?? message(error), { cause: error });
+			throw new Error(failedStep ?? errorMessage(error), { cause: error });
 		}
 	}
 
@@ -337,7 +341,7 @@ class SandboxedAgent implements AgentLink {
 	}
 
 	/** Takes the kept Sandbox and turns it on; one another `pi` holds by now is not touched. */
-	private async reopen(log: SetupLog, { sandboxId: id, agent }: NonNullable<Request["kept"]>) {
+	private async reopen(log: SetupLog, { sandboxId: id, agent }: NonNullable<Launch["kept"]>) {
 		const { adapter, adapterName } = this.request.profile;
 		this.checkWanted();
 		const entry = readEntry(adapterName, id);
@@ -367,8 +371,7 @@ class SandboxedAgent implements AgentLink {
 
 	private async sendFiles(log: SetupLog, id: string) {
 		await step(log, "files", async () => {
-			const archive = createReadStream(this.request.pack.archive).on("error", () => {});
-			const sending = this.request.profile.adapter.send(id, archive, "/").finally(() => archive.destroy());
+			const sending = sendArchive(this.request.profile.adapter, id, this.request.pack.archive, "/");
 			this.turningOn = sending;
 			await sending;
 			return "sent";
@@ -384,7 +387,7 @@ class SandboxedAgent implements AgentLink {
 			why = interruption(status, this.service.getRecord(this.id)?.status);
 			resultAddendum = this.report(why);
 		} catch (error) {
-			this.log(`pi-sbx · could not report the agent's commits: ${message(error)}`, "warning");
+			this.log(`pi-sbx · could not report the agent's commits: ${errorMessage(error)}`, "warning");
 		}
 		void this.end(why);
 		return resultAddendum === undefined ? undefined : { resultAddendum };
@@ -404,11 +407,11 @@ class SandboxedAgent implements AgentLink {
 			const reasons = [
 				why,
 				refs === undefined ? `the repository ${this.request.repo} is gone` : undefined,
-				this.turn && !this.turn.ok ? "the last sync failed" : undefined,
-				this.turn?.outbox !== undefined ? `the Outbox could not be brought to the host (${printable(this.turn.outbox)})` : undefined,
-				...(this.turn?.leftovers ?? []).map((left) => LEFT[left]),
+				this.lastTurn && !this.lastTurn.ok ? "the last sync failed" : undefined,
+				this.lastTurn?.outbox !== undefined ? `the Outbox could not be brought to the host (${printable(this.lastTurn.outbox)})` : undefined,
+				...(this.lastTurn?.unsaved ?? []).map((left) => LEFT[left]),
 			].filter(Boolean);
-			const sandbox = `${this.adapterName} ${this.sandboxId}`;
+			const sandbox = this.sandboxName;
 			if (reasons.length) {
 				lines.push(`Its Sandbox is stopped and kept, ${sandbox} (see \`pi-sbx list\`): ${reasons.join(", ")}.`, `continue: "${this.id}"`);
 			} else lines.push(`Its Sandbox, ${sandbox}, holds nothing else: it is deleted, unless the last sync finds something to save.`);
@@ -434,7 +437,7 @@ class SandboxedAgent implements AgentLink {
 	/** The one end of the agent's Sandbox and anchor, whoever asks first; `why` it was interrupted, if it was. */
 	end(why: string | undefined): Promise<void> {
 		this.closed = true;
-		return (this.ending ??= this.finish(why).catch((error) => this.log(`pi-sbx · could not end the agent's Sandbox: ${message(error)}`, "warning")));
+		return (this.ending ??= this.finish(why).catch((error) => this.log(`pi-sbx · could not end the agent's Sandbox: ${errorMessage(error)}`, "warning")));
 	}
 
 	private async finish(why: string | undefined) {
@@ -458,7 +461,7 @@ class SandboxedAgent implements AgentLink {
 			.catch((): AgentSync => ({ ok: false, moved: [] }))
 			.finally(() => clearTimeout(timer));
 		if (this.deadline.signal.aborted) this.log(`pi-sbx · the last sync did not finish in ${LAST_SYNC_MS / 1000}s`, "warning");
-		const clean = !this.turn || nothingLeft(this.turn);
+		const clean = !this.lastTurn || nothingLeft(this.lastTurn);
 		if (!why && clean) {
 			if (nothingLeft(last)) return this.discard();
 			// The agent's result said it would be deleted.
@@ -491,7 +494,7 @@ class SandboxedAgent implements AgentLink {
 					const kept = await within(STEP_MS, adapter.list(), this.hangup).then((all) => all.some((s) => s.id === id), () => true);
 					if (!kept) deleteEntry(adapterName, id);
 					else {
-						this.log(`pi-sbx · could not destroy Sandbox ${id}, remove it with \`pi-sbx prune\`: ${message(error)}`, "warning");
+						this.log(`pi-sbx · could not destroy Sandbox ${id}, remove it with \`pi-sbx prune\`: ${errorMessage(error)}`, "warning");
 						this.writeEntry((entry) => {
 							entry.agent!.discard = true;
 							delete entry.pid;
@@ -508,7 +511,7 @@ class SandboxedAgent implements AgentLink {
 		const id = this.sandboxId;
 		if (id === undefined) return;
 		const { adapter, adapterName } = this.request.profile;
-		const warn = (error: unknown) => this.log(`pi-sbx · could not stop Sandbox ${id}: ${message(error)}`, "warning");
+		const warn = (error: unknown) => this.log(`pi-sbx · could not stop Sandbox ${id}: ${errorMessage(error)}`, "warning");
 		// Stopping before a resume or a `files` send is over could leave it running.
 		const turnedOn = this.turningOn?.then(() => {}, () => {});
 		if (turnedOn) {
@@ -545,7 +548,7 @@ class SandboxedAgent implements AgentLink {
 				change(entry);
 			});
 		} catch (error) {
-			this.log(`pi-sbx · could not update the Sandbox registry: ${message(error)}`, "warning");
+			this.log(`pi-sbx · could not update the Sandbox registry: ${errorMessage(error)}`, "warning");
 		}
 	}
 }
@@ -591,7 +594,7 @@ async function approve(ctx: ExtensionContext, repo: string, profile: ResolvedPro
 }
 
 /** Checks everything that can be checked without creating anything, asks for consent, and pins branches to commits. */
-async function prepareRequest(ctx: ExtensionContext, params: Params, adapters: Record<string, SandboxAdapter>): Promise<Request> {
+async function prepareRequest(ctx: ExtensionContext, params: Params, adapters: Record<string, SandboxAdapter>): Promise<Launch> {
 	for (const field of ["repo", "branch"] as const) {
 		if (params[field] === undefined) throw new Error(`"${field}" is required without "continue"`);
 	}
@@ -632,7 +635,7 @@ async function prepareContinue(
 	params: Params,
 	adapters: Record<string, SandboxAdapter>,
 	entry: RegistryEntry,
-): Promise<Request> {
+): Promise<Launch> {
 	const { adapter: adapterName, sandboxId, repository: repo } = entry;
 	const agent = entry.agent!;
 	const { branch, ids } = agent;
@@ -722,7 +725,7 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 		// Read again: the end just waited for writes it, or removes it.
 		const entry = find(sandbox);
 		if (entry) return entry;
-		if (own?.sandbox) throw goneError(own.repo, own.prefix, own.sandbox.replace(":", " "));
+		if (own?.sandbox) throw goneError(own.repo, own.prefix, own.sandboxName);
 		throw new Error(`unknown id ${id}: no Sandbox of a Sandboxed subagent is recorded for it`);
 	};
 
@@ -736,9 +739,7 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 			}
 			if (!enabled) return;
 		} catch (error) {
-			const line = `${message(error)}; ${TOOL} is not available`;
-			if (ctx.hasUI) ctx.ui.notify(line, "error");
-			else process.stderr.write(`${line}\n`);
+			setupLog(ctx)(`${errorMessage(error)}; ${TOOL} is not available`, "error");
 			return;
 		}
 		sessionId = ctx.sessionManager.getSessionId();
@@ -763,11 +764,11 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 				try {
 					provide(service);
 				} catch (error) {
-					throw new Error(`${TOOL} cannot give its agents a Sandbox: ${message(error)}`);
+					throw new Error(`${TOOL} cannot give its agents a Sandbox: ${errorMessage(error)}`);
 				}
 				removeDeadLeftovers();
 				if (!process.listeners("SIGHUP").includes(onHangup)) process.on("SIGHUP", onHangup);
-				let request: Request;
+				let request: Launch;
 				if (params.continue === undefined) request = await prepareRequest(toolCtx, params, adapters);
 				else {
 					const field = (["repo", "branch", "from", "refs", "profile"] as const).find((name) => params[name] !== undefined);

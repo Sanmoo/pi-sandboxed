@@ -57,7 +57,7 @@ async function requireInSandbox(sandbox: SandboxAccess, ctx: ExtensionContext, s
 /**
  * Writes the Sandbox file or directory `source` to the host path `target`, replacing what is there. The Sandbox is
  * untrusted: the archive is checked and extracted into a private staging dir, links and special files are dropped
- * and modes masked before anything reaches `target`, which `directory` requires to be one. Returns the dropped paths.
+ * and modes masked before anything reaches `target`, which `mustBeDirectory` requires to be one. Returns the dropped paths.
  */
 export async function download(
 	sandbox: SandboxAccess,
@@ -65,7 +65,7 @@ export async function download(
 	source: string,
 	target: string,
 	signal?: AbortSignal,
-	directory = false,
+	mustBeDirectory = false,
 ) {
 	const name = posix.basename(source);
 	if (!name) throw new Error(`Refusing to download ${source}`);
@@ -110,7 +110,7 @@ export async function download(
 		await sanitize(join(out, name));
 		// A dropped source must not cost the host what is there.
 		const got = await lstat(join(out, name));
-		if (directory && !got.isDirectory()) throw new Error(`Refusing a Sandbox archive whose ${name} is not a directory`);
+		if (mustBeDirectory && !got.isDirectory()) throw new Error(`Refusing a Sandbox archive whose ${name} is not a directory`);
 		await mkdir(dirname(target), { recursive: true });
 		await rm(target, { recursive: true, force: true });
 		await cp(join(out, name), target, { recursive: true });
