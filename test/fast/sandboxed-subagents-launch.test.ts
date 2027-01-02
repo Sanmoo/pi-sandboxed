@@ -301,7 +301,10 @@ test("a finished agent leaves its Sandbox stopped and Resumable, listed with its
 		await o.until(async () => (await o.states())[0] === "stopped" && o.anchors().length === 0, "the end of the agent's life");
 		assert.equal(git(repo, "worktree", "list"), worktrees);
 		const [entry] = readEntries();
-		assert.deepEqual(entry!.agent, { ids: [id], description: "agent A", branch: "t/1", commit: git(repo, "rev-parse", "t/1") });
+		// Which optional CLIs the double has depends on the machine.
+		const { optionalClis, ...agent } = entry!.agent!;
+		assert.ok(Array.isArray(optionalClis));
+		assert.deepEqual(agent, { ids: [id], description: "agent A", branch: "t/1", commit: git(repo, "rev-parse", "t/1") });
 		assert.equal(entry!.repository, repo);
 		const lines: string[] = [];
 		await list({ double: o.adapter }, { cwd: repo }, (line) => lines.push(line));
