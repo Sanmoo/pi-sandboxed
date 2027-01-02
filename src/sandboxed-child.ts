@@ -86,6 +86,10 @@ function setUp(pi: ExtensionAPI, ctx: ExtensionContext, anchor: string) {
 		link()?.fail(overridden(name));
 		return { block: true, reason: `${overridden(name)} Nothing was run.` };
 	});
+	// pi-tasks' launcher, allowed in sandbox mode: an agent launched from here would have the host's tools.
+	pi.on("tool_call", (event) =>
+		event.toolName === "TaskExecute" ? { block: true, reason: "A Sandboxed subagent launches no other agent: it would run on the user's machine." } : undefined,
+	);
 	guardToolCalls(pi);
 
 	const sandbox = new SandboxConnection({}, {});

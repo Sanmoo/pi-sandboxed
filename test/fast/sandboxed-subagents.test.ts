@@ -250,7 +250,7 @@ test("a Sandbox that ends under an agent is not replaced: its operations fail", 
 
 test("the agent's host tools ask in the orchestrator's UI and run where Pi was opened; other extensions' stay refused", async () => {
 	const repo = targetRepo();
-	const agent = "---\ndescription: d\ntools: bash, read, host_bash, host_touch\n---\nWork.\n";
+	const agent = "---\ndescription: d\ntools: bash, read, host_bash, host_touch, TaskExecute\n---\nWork.\n";
 	const installed = [installedDoublePath, subagentsPath, hostTouchPath];
 	await withOrchestrator({ installed, files: { ".pi/agents/hoster.md": agent } }, async (o) => {
 		const marks = tempDir("marks");
@@ -258,14 +258,17 @@ test("the agent's host tools ask in the orchestrator's UI and run where Pi was o
 		const steps = [
 			{ name: "host_bash", args: { command: "pwd", reason: "look" } },
 			{ name: "host_touch", args: { path: join(marks, "touched") } },
+			{ name: "TaskExecute", args: { path: join(marks, "launched") } },
 		];
 		const id = o.idOf((await o.calls(o.sandboxed("A", steps, { repo, branch: "t/1", subagent_type: "hoster" })))[0]!);
 		await o.wait(id);
-		const [host, other] = o.results.get("A")!;
+		const [host, other, launching] = o.results.get("A")!;
 		assert.equal(host!.text.trim(), realpathSync(o.cwd));
 		assert.equal(o.ui.prompts.length, 1);
 		assert.match(other!.text, /not found|not reachable/);
+		assert.match(launching!.text, /launches no other agent/);
 		assert.equal(existsSync(join(marks, "touched")), false);
+		assert.equal(existsSync(join(marks, "launched")), false);
 	});
 });
 
