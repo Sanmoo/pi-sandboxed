@@ -71,6 +71,60 @@ for (const [what, command, reason] of LEFT) {
 	});
 }
 
+// A submodule's own commits and stashes exist only in the Sandbox: the superproject's branches carry pointers, not them.
+const AS = "git -c user.name=a -c user.email=a@a";
+const add = (from: string, path: string) => `git -c protocol.file.allow=always submodule --quiet add ${from} ${path} && ${AS} commit -qm add-${path}`;
+const inside = (path: string) => `${AS} -C ${path} commit -qm local --allow-empty`;
+const pointer = (path: string) => `git add ${path} && ${AS} commit -qm pointer`;
+
+const SUBMODULE: [string, (lib: string) => string][] = [
+	["a commit inside a submodule, its pointer committed", (lib) => `${add(lib, "lib")} && ${inside("lib")} && ${pointer("lib")}`],
+	["a stash inside a submodule", (lib) => `${add(lib, "lib")} && echo x >> lib/README && ${AS} -C lib stash -q`],
+	["a file a submodule's own config hides", (lib) => `${add(lib, "lib")} && git -C lib config status.showUntrackedFiles no && echo x > lib/loose`],
+	[
+		"a commit inside a nested submodule, every pointer committed",
+		(lib) =>
+			`${add(lib, "lib")} && cd lib && ${add(lib, "nested")} && ${inside("nested")} && ${pointer("nested")} && ${AS} push -q origin HEAD:side && cd .. && ${pointer("lib")}`,
+	],
+	[
+		"a commit inside a submodule that was then deinitialized",
+		(lib) => `${add(lib, "lib")} && ${inside("lib")} && ${pointer("lib")} && git submodule --quiet deinit -f lib`,
+	],
+	[
+		"a submodule the host cannot check",
+		(lib) => `${add(lib, "lib")} && git submodule --quiet deinit -f lib && echo broken > .git/modules/lib/HEAD`,
+	],
+	["a repository committed as a gitlink, with no remote", () => `git init -q emb && ${inside("emb")} && ${pointer("emb")}`],
+	[
+		"a file in a submodule that was never initialized",
+		(lib) => `${add(lib, "lib")} && git submodule --quiet deinit -f lib && echo x > lib/loose`,
+	],
+];
+
+for (const [what, command] of SUBMODULE) {
+	test(`an agent that leaves ${what} has its Sandbox kept for it`, async () => {
+		const repo = targetRepo();
+		const lib = targetRepo();
+		await withOrchestrator({}, async (o) => {
+			const id = await launch(o, "A", [command(lib)], repo);
+			const [result] = await o.wait(id);
+			assert.match(result!.text, /unsaved work in a submodule/, o.results.get("A")![0]!.text);
+			await kept(o);
+		});
+	});
+}
+
+test("an agent that only added a submodule, with nothing of its own in it, leaves no Sandbox", async () => {
+	const repo = targetRepo();
+	const lib = targetRepo();
+	await withOrchestrator({}, async (o) => {
+		const id = await launch(o, "A", [add(lib, "lib")], repo);
+		const [result] = await o.wait(id);
+		assert.doesNotMatch(result!.text, /continue:/, o.results.get("A")![0]!.text);
+		await gone(o);
+	});
+});
+
 test("a finished agent whose last turn's sync failed has its Sandbox kept for that", async () => {
 	const repo = targetRepo();
 	await withOrchestrator({}, async (o) => {

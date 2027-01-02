@@ -65,7 +65,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 /** How long the last sync of an agent may take; its Sandbox is kept when it does not finish. */
 const LAST_SYNC_MS = 60_000;
 
-const LEFT: Record<Leftover, string> = { uncommitted: "uncommitted changes", detached: "commits outside a branch", stash: "a stash" };
+const LEFT: Record<Leftover, string> = { uncommitted: "uncommitted changes", detached: "commits outside a branch", stash: "a stash", submodule: "unsaved work in a submodule" };
 
 /** Whether destroying the Sandbox would lose nothing; what a sync could not find out counts as something to lose. */
 const nothingLeft = (sync: AgentSync) => sync.ok && sync.leftovers?.length === 0 && sync.outbox === undefined;

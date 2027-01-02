@@ -30,7 +30,7 @@ export interface SyncRequest {
 }
 
 /** Something in the Sandbox that destroying it would lose; `detached` is a commit no branch reaches. */
-export type Leftover = "uncommitted" | "detached" | "stash";
+export type Leftover = "uncommitted" | "detached" | "stash" | "submodule";
 
 export interface SyncResult {
 	ok: boolean;
@@ -55,6 +55,22 @@ const REPORT = `
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 rm -f ${BUNDLE}
 status="status --porcelain --untracked-files=normal --ignore-submodules=none"
+# A submodule's commits and stashes exist only in its git directory: one no remote-tracking ref reaches would be lost.
+pushedall() { local found; found=$(git "$@" rev-list -n1 --all --reflog HEAD --not --remotes) && [ -z "$found" ]; }
+# The gitlinks of the repository at $1, nested ones included: their trees and commits.
+gitlinks() (
+	set -o pipefail
+	git -C "$1" ls-files -z --stage | while IFS= read -r -d '' entry; do
+		[[ $entry == "160000 "* ]] || continue
+		sub="$1/\${entry#*$'\t'}"
+		if [ -e "$sub/.git" ]; then
+			changes=$(git --no-optional-locks -C "$sub" $status) && [ -z "$changes" ] && pushedall -C "$sub" || echo "left submodule"
+			gitlinks "$sub"
+		elif [ -n "$(ls -A "$sub" 2>/dev/null)" ]; then
+			echo "left submodule"
+		fi
+	done || echo "left submodule"
+)
 changes=$(git $status) && [ -z "$changes" ] || { echo uncommitted; echo "left uncommitted"; }
 ! git rev-parse -q --verify refs/stash >/dev/null || echo "left stash"
 # Other worktrees, ignored directories included, and the HEAD even of one whose directory is gone; without optional
@@ -63,12 +79,24 @@ trees=$(git worktree list --porcelain) || echo "left uncommitted"
 while read -r key value; do
 	case $key in
 		worktree)
+			[ ! -d "$value" ] || gitlinks "$value"
 			[ ! -d "$value" ] || [ "$value" -ef . ] || { changes=$(git --no-optional-locks -C "$value" $status) && [ -z "$changes" ]; } || echo "left uncommitted" ;;
 		HEAD)
 			# All zeros: a branch with no commit yet.
 			[ -z "\${value//0/}" ] || [ -n "$(git for-each-ref --count=1 --contains "$value" refs/heads)" ] || echo "left detached" ;;
 	esac
 done <<<"$trees"
+# Git directories of submodules no longer checked out (deinitialized, removed) still hold what was done in them.
+common=$(git rev-parse --git-common-dir) || echo "left submodule"
+for modules in "$common/modules" "$common"/worktrees/*/modules; do
+	[ -d "$modules" ] || continue
+	(
+		set -o pipefail
+		find "$modules" -type d -name objects -prune | while read -r objects; do
+			[ ! -f "\${objects%/objects}/HEAD" ] || pushedall --git-dir="\${objects%/objects}" --work-tree=. || echo "left submodule"
+		done
+	) || echo "left submodule"
+done
 echo checked
 [ "$(${remotesNow})" = "$(cat ${REMOTES} 2>/dev/null)" ] || echo pushed
 new=()
@@ -95,7 +123,7 @@ export async function syncCommits(sandbox: SandboxConnection, ctx: ExtensionCont
 		const report = (await script(REPORT)).split("\n");
 		result.uncommitted = report.includes("uncommitted");
 		if (report.includes("checked")) {
-			result.leftovers = (["uncommitted", "detached", "stash"] as const).filter((left) => report.includes(`left ${left}`));
+			result.leftovers = (["uncommitted", "detached", "stash", "submodule"] as const).filter((left) => report.includes(`left ${left}`));
 		}
 		sandbox.recordTurn(ctx, result.uncommitted);
 		const moved = await movedBranches(report);
