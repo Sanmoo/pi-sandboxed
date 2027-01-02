@@ -225,11 +225,19 @@ test("without pi-subagents the launch is refused", async () => {
 	});
 });
 
+test("with another workspace provider already registered the launch is refused", async () => {
+	const repo = targetRepo();
+	await withOrchestrator({}, async (o) => {
+		o.service.registerWorkspaceProvider({ prepare: async () => undefined });
+		await refused(o, { repo }, /WorkspaceProvider is already registered/);
+	});
+});
+
 /** A repository whose default profile is remote, so it needs consent. */
 const remoteRepo = () => {
 	const repo = targetRepo();
 	mkdirSync(join(repo, ".pi-sbx"));
-	writeFileSync(join(repo, ".pi-sbx/config.json"), JSON.stringify({ profiles: { remote: { adapter: "daytona" } } }));
+	writeFileSync(join(repo, ".pi-sbx/config.json"), JSON.stringify({ subagentSandboxes: false, profiles: { remote: { adapter: "daytona" } } }));
 	return repo;
 };
 
@@ -244,6 +252,7 @@ test("a remote profile asks for consent once for two launches at once, saved und
 		assert.deepEqual(JSON.parse(readFileSync(join(o.configDir, "consent.json"), "utf8")), { [repo]: { "adapter:daytona": true } });
 		await o.wait(await launch(o, "C", [], repo));
 		assert.equal(o.ui.prompts.length, 1, "a saved answer does not ask");
+		assert.ok(o.ui.notifications.some((n) => n.type === "warning" && /"subagentSandboxes", which is ignored/.test(n.message)));
 	});
 });
 
