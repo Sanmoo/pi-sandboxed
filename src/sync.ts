@@ -171,6 +171,15 @@ export async function unlessAborted<T>(signal: AbortSignal | undefined, start: (
 	}
 }
 
+/** `work`'s outcome, or a rejection after `ms`, or as soon as `hurry` aborts; `work` goes on. */
+export function within<T>(ms: number, work: Promise<T>, hurry?: AbortSignal): Promise<T> {
+	const late = new AbortController();
+	const timer = setTimeout(() => late.abort(new Error(`no answer in ${ms / 1000}s`)), ms);
+	work.catch(() => {}); // Nothing is left unhandled when `hurry` has already aborted.
+	const signal = hurry ? AbortSignal.any([late.signal, hurry]) : late.signal;
+	return unlessAborted(signal, () => work).finally(() => clearTimeout(timer));
+}
+
 // The Sandbox is untrusted: what comes out of it is checked before the host acts on it.
 
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;

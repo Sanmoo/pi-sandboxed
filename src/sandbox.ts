@@ -10,9 +10,10 @@ import { IdleStop } from "./idle.ts";
 import { lostStateNotice, RECORD_TYPE, reattach, type SandboxRecord, sandboxRecord, sandboxRecordInFile } from "./lifecycle.ts";
 import { behindUpstreamNotice, checkoutSource } from "./checkout.ts";
 import { repositoryRoot } from "./environment.ts";
-import { type RegistryEntry, updateEntry } from "./registry.ts";
+import { readEntry, type RegistryEntry, updateEntry } from "./registry.ts";
 import { type ProfileRequest, type ResolvedProfile, resolveProfile } from "./profile.ts";
 import { openSandbox, setupLog } from "./setup.ts";
+import { within } from "./sync.ts";
 
 /** Where the checkout lives inside every Sandbox. */
 export const WORKSPACE = "/workspace";
@@ -507,7 +508,12 @@ export class SandboxConnection {
 	}
 
 	/** On the root's shutdown the Sandbox is stopped and kept for a later resume; a child leaves it alone. */
-	async stop(ctx: ExtensionContext, warn: (message: string) => void = (message) => void process.stderr.write(`${message}\n`)): Promise<void> {
+	async stop(
+		ctx: ExtensionContext,
+		warn: (message: string) => void = (message) => void process.stderr.write(`${message}\n`),
+		/** For a Sandboxed subagent's, whose end never waits without limit: `ms` for each step, cut short by `hurry`. */
+		limit?: { ms: number; hurry: AbortSignal },
+	): Promise<void> {
 		sessions.delete(ctx.sessionManager.getSessionId());
 		this.detach();
 		this.unwatchCost();
@@ -517,10 +523,19 @@ export class SandboxConnection {
 		if (!this.owned || !sandbox) return;
 		// Another `pi` may hold it now (the same session resumed elsewhere): only this one's hold ends.
 		this.updateRegistry(ctx, sandbox, false, (entry) => entry.pid === process.pid && delete entry.pid);
-		// Already stopped for inactivity.
-		if (await sandbox.idle?.close()) return;
+		const idle = sandbox.idle?.close() ?? Promise.resolve(false);
 		try {
-			await sandbox.adapter.stop(sandbox.id);
+			// Already stopped for inactivity.
+			if (await (limit ? within(limit.ms, idle, limit.hurry) : idle)) return;
+		} catch {
+			// An idle stop or a resume still under way: a resume would leave it running, so stop it again once over.
+			void idle.then(async () => {
+				if (readEntry(sandbox.adapterName, sandbox.id)?.pid === undefined) await sandbox.adapter.stop(sandbox.id);
+			}).catch((error) => warn(`pi-sbx: could not stop Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : error}`));
+		}
+		try {
+			const stopping = sandbox.adapter.stop(sandbox.id);
+			await (limit ? within(limit.ms, stopping) : stopping);
 		} catch (error) {
 			warn(`pi-sbx: could not stop Sandbox ${sandbox.id}: ${error instanceof Error ? error.message : error}`);
 		}

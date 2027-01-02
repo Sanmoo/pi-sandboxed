@@ -20,7 +20,7 @@ import { deleteEntry, pidAlive, readEntries, readEntry, type RegistryAgent, type
 import { parentSessionId, SandboxConnection } from "./sandbox.ts";
 import { type AgentLink, agentLinks, confirmedChildren } from "./sandboxed-child.ts";
 import { openSandbox, type SetupLog, step } from "./setup.ts";
-import { type Leftover, type SyncResult, syncCommits } from "./sync.ts";
+import { type Leftover, type SyncResult, syncCommits, within } from "./sync.ts";
 import { hostPath } from "./transfer.ts";
 
 const TOOL = "sandbox_subagent";
@@ -64,6 +64,10 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /** How long the last sync of an agent may take; its Sandbox is kept when it does not finish. */
 const LAST_SYNC_MS = 60_000;
+/** How long the end of an agent waits for each other step: a resume, a `files` send, a stop, a destroy. */
+const STEP_MS = 30_000;
+/** A create takes longer than those, and one given up on leaves a Sandbox this `pi` may not live to destroy. */
+const CREATE_MS = 60_000;
 
 const LEFT: Record<Leftover, string> = { uncommitted: "uncommitted changes", detached: "commits outside a branch", stash: "a stash", submodule: "unsaved work in a submodule" };
 
@@ -107,8 +111,8 @@ class SandboxedAgent implements AgentLink {
 	private sandboxId?: string;
 	/** `adapter.create` was called. */
 	private creating = false;
-	/** The kept Sandbox turning on. */
-	private resuming?: Promise<unknown>;
+	/** A taken-over Sandbox's resume or `files` send under way: either can turn it on. */
+	private turningOn?: Promise<unknown>;
 	private opening?: Promise<unknown>;
 	private ending?: Promise<void>;
 	private discarding?: Promise<void>;
@@ -119,8 +123,11 @@ class SandboxedAgent implements AgentLink {
 	/** The syncs, one at a time: a turn's and the last one use the same files in the Sandbox. */
 	private syncs: Promise<unknown> = Promise.resolve();
 	private readonly deadline = new AbortController();
+	/** The orchestrator's terminal is gone: there is no time to wait for anything but the stop. */
+	private readonly hangup: AbortSignal;
 
-	constructor(id: string, request: Request, service: SubagentsService, orchestrator: ExtensionContext) {
+	constructor(id: string, request: Request, service: SubagentsService, orchestrator: ExtensionContext, hangup: AbortSignal) {
+		this.hangup = hangup;
 		this.id = id;
 		this.request = request;
 		this.service = service;
@@ -230,10 +237,11 @@ class SandboxedAgent implements AgentLink {
 	}
 
 	private sync(done: (result: AgentSync) => void = () => {}): Promise<AgentSync> {
+		const signal = AbortSignal.any([this.deadline.signal, this.hangup]);
 		const next = this.syncs.then(async () => {
-			const result: AgentSync = await syncCommits(this.held!, this.ctx, { repo: this.request.repo, prefix: this.prefix, signal: this.deadline.signal });
+			const result: AgentSync = await syncCommits(this.held!, this.ctx, { repo: this.request.repo, prefix: this.prefix, signal });
 			try {
-				this.brought = await syncOutbox(this.held!, this.ctx, this.prefix, this.brought, this.deadline.signal);
+				this.brought = await syncOutbox(this.held!, this.ctx, this.prefix, this.brought, signal);
 			} catch (error) {
 				// The host's folder may be half written.
 				this.brought = undefined;
@@ -343,13 +351,14 @@ class SandboxedAgent implements AgentLink {
 			delete entry.agent!.discard;
 		});
 		this.sandboxId = id;
-		this.resuming = step(log, "sandbox", async () => {
+		const resuming = step(log, "sandbox", async () => {
 			const found = (await adapter.list()).find((s) => s.id === id);
 			if (!found) throw new Error(`Sandbox ${id} no longer exists`);
 			if (found.state === "stopped") await adapter.resume(id);
 			return `resumed ${id}`;
 		});
-		await this.resuming;
+		this.turningOn = resuming;
+		await resuming;
 		this.checkWanted();
 		if (this.request.files.length) await this.sendFiles(log, id);
 		else this.dropFiles();
@@ -359,7 +368,9 @@ class SandboxedAgent implements AgentLink {
 	private async sendFiles(log: SetupLog, id: string) {
 		await step(log, "files", async () => {
 			const archive = createReadStream(this.request.pack.archive).on("error", () => {});
-			await this.request.profile.adapter.send(id, archive, "/").finally(() => archive.destroy());
+			const sending = this.request.profile.adapter.send(id, archive, "/").finally(() => archive.destroy());
+			this.turningOn = sending;
+			await sending;
 			return "sent";
 		});
 		this.dropFiles();
@@ -429,7 +440,14 @@ class SandboxedAgent implements AgentLink {
 	private async finish(why: string | undefined) {
 		if (!this.held) {
 			// Still opening. An image build is not waited for (nothing is created after it); a create in flight is.
-			if (this.creating && this.sandboxId === undefined) await this.opening;
+			if (this.creating && this.sandboxId === undefined) {
+				try {
+					await within(CREATE_MS, this.opening!, this.hangup);
+				} catch {
+					// Not `discard`, which runs once: the opening's own destroys the Sandbox, should it still come.
+					return this.log("pi-sbx · the Sandbox being created did not answer: it ends on the adapter's own deadline", "warning");
+				}
+			}
 			return this.discard();
 		}
 		// It never ran: nothing of its own is in the Sandbox.
@@ -446,8 +464,12 @@ class SandboxedAgent implements AgentLink {
 			// The agent's result said it would be deleted.
 			this.log(`pi-sbx · the agent's Sandbox is kept: the last sync ${last.ok && last.outbox === undefined ? "found something to save" : "failed"}`, "warning");
 		}
-		await this.held.stop(this.ctx, (line) => this.log(line, "warning"));
+		await this.stopHeld();
 		this.removeAnchor();
+	}
+
+	private async stopHeld() {
+		await this.held?.stop(this.ctx, (line) => this.log(line, "warning"), { ms: STEP_MS, hurry: this.hangup });
 	}
 
 	/** Destroys the Sandbox; one taken over by an agent that never started is stopped and kept instead. */
@@ -458,15 +480,15 @@ class SandboxedAgent implements AgentLink {
 				await this.giveBack();
 				return this.removeAnchor();
 			}
-			await this.held?.stop(this.ctx, (line) => this.log(line, "warning"));
+			await this.stopHeld();
 			const { adapter, adapterName } = this.request.profile;
 			const id = this.sandboxId;
 			if (id !== undefined) {
 				try {
-					await adapter.destroy(id);
+					await within(STEP_MS, adapter.destroy(id));
 					deleteEntry(adapterName, id);
 				} catch (error) {
-					const kept = await adapter.list().then((all) => all.some((s) => s.id === id), () => true);
+					const kept = await within(STEP_MS, adapter.list(), this.hangup).then((all) => all.some((s) => s.id === id), () => true);
 					if (!kept) deleteEntry(adapterName, id);
 					else {
 						this.log(`pi-sbx · could not destroy Sandbox ${id}, remove it with \`pi-sbx prune\`: ${message(error)}`, "warning");
@@ -486,12 +508,21 @@ class SandboxedAgent implements AgentLink {
 		const id = this.sandboxId;
 		if (id === undefined) return;
 		const { adapter, adapterName } = this.request.profile;
-		// Stopping while it still turns on would leave it running.
-		await this.resuming?.catch(() => {});
+		const warn = (error: unknown) => this.log(`pi-sbx · could not stop Sandbox ${id}: ${message(error)}`, "warning");
+		// Stopping before a resume or a `files` send is over could leave it running.
+		const turnedOn = this.turningOn?.then(() => {}, () => {});
+		if (turnedOn) {
+			await within(STEP_MS, turnedOn, this.hangup).catch(() => {
+				// Stopped now, and again once it is over, unless someone took it meanwhile.
+				void turnedOn.then(async () => {
+					if (readEntry(adapterName, id)?.pid === undefined) await adapter.stop(id);
+				}).catch(warn);
+			});
+		}
 		const holder = readEntry(adapterName, id)?.pid;
 		if (holder !== process.pid && pidAlive(holder)) return;
-		if (this.held) return this.held.stop(this.ctx, (line) => this.log(line, "warning"));
-		await adapter.stop(id).catch((error) => this.log(`pi-sbx · could not stop Sandbox ${id}: ${message(error)}`, "warning"));
+		if (this.held) return this.stopHeld();
+		await within(STEP_MS, adapter.stop(id)).catch(warn);
 		this.writeEntry((entry) => delete entry.pid);
 	}
 
@@ -653,6 +684,10 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 	let providing = false;
 	let closed = false;
 	let sessionId: string | undefined;
+	// A terminal that goes away takes Pi with it in 5 s, and `session_shutdown` does not say so: the signal does.
+	// Listening also keeps a hang-up from killing a Pi that is quitting, which no longer listens for it itself.
+	const hangup = new AbortController();
+	const onHangup = () => hangup.abort(new Error("the terminal is gone"));
 
 	/** Registered once and never removed: without it, a queued agent would run on the host. */
 	const provide = (subagents: SubagentsService) => {
@@ -731,6 +766,7 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 					throw new Error(`${TOOL} cannot give its agents a Sandbox: ${message(error)}`);
 				}
 				removeDeadLeftovers();
+				if (!process.listeners("SIGHUP").includes(onHangup)) process.on("SIGHUP", onHangup);
 				let request: Request;
 				if (params.continue === undefined) request = await prepareRequest(toolCtx, params, adapters);
 				else {
@@ -755,7 +791,7 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 					throw error;
 				}
 				// No await since `spawn`: the provider looks the id up after yielding.
-				const agent = new SandboxedAgent(id, request, service, toolCtx);
+				const agent = new SandboxedAgent(id, request, service, toolCtx, hangup.signal);
 				agents.set(id, agent);
 				const result =
 					"Sandboxed subagent launched in the background.\n" +
@@ -801,5 +837,6 @@ export function registerSandboxedSubagents(pi: ExtensionAPI, adapters: Record<st
 		// Queued ones first: stopping a running one frees its slot.
 		for (const agent of agents.values()) if (service?.getRecord(agent.id)?.status === "queued") service.abort(agent.id);
 		await Promise.all([...agents.values()].map((agent) => agent.close()));
+		process.off("SIGHUP", onHangup);
 	});
 }
