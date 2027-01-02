@@ -47,11 +47,12 @@ export function remote(sandbox: SandboxConnection, ctx: ExtensionContext, signal
 	return {
 		run,
 		async writeFile(absolutePath, content) {
-			const dir = posix.dirname(absolutePath);
 			const temp = `.pi-sbx-write-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-			await through((adapter, id) => adapter.send(id, Readable.from([tarFile(temp, Buffer.from(content))]), dir));
+			// In /tmp, not beside the file: a Sandbox whose commands are not root could not remove it from a directory
+			// it may not write to.
+			await through((adapter, id) => adapter.send(id, Readable.from([tarFile(temp, Buffer.from(content))]), "/tmp"));
 			// `cat >` instead of `mv` so an existing file keeps its inode, mode and owner.
-			const tempPath = quotedFromRoot(posix.join(dir, temp));
+			const tempPath = quotedFromRoot(posix.join("/tmp", temp));
 			const { exitCode, output } = await run(
 				`cat ${tempPath} > ${quotedFromRoot(absolutePath)}; s=$?; rm -f ${tempPath}; exit $s`,
 			);

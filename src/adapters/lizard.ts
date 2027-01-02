@@ -27,6 +27,8 @@ const RUNNER_DIR = "/.pi-sbx-runner";
 export const RUNNER_PATH = `${RUNNER_DIR}/runner.py`;
 /** The image's ENV, which `docker export` drops (ADR-0014), as `docker inspect` gives it: a JSON list of `NAME=value`. */
 const ENV_PATH = `${RUNNER_DIR}/env.json`;
+/** The image's USER, as `docker inspect` gives it (empty without one); images built before have no such file. */
+const USER_PATH = `${RUNNER_DIR}/user`;
 /** The build's working directory in the build Sandbox, its output, and its exit code once it ends. */
 const BUILD_DIR = "/tmp/pi-sbx-build";
 export const BUILD_LOG = `${BUILD_DIR}/build.log`;
@@ -65,12 +67,15 @@ cid=$(docker create pi-sbx-build)
 docker export "$cid" | tar -x -C ${ROOTFS}
 mkdir -p ${ROOTFS}${RUNNER_DIR} ${ROOTFS}/workspace ${ROOTFS}/proc ${ROOTFS}/sys ${ROOTFS}/dev ${ROOTFS}/etc
 docker inspect -f '{{json .Config.Env}}' pi-sbx-build > ${ROOTFS}${ENV_PATH}
+docker inspect -f '{{.Config.User}}' pi-sbx-build > ${ROOTFS}${USER_PATH}
 cp runner.py ${ROOTFS}${RUNNER_PATH}
 # Only the root filesystem goes into the snapshot.
 docker rm "$cid" >/dev/null
 docker rmi pi-sbx-build >/dev/null
 docker builder prune -af >/dev/null
 chroot ${ROOTFS} sh -c 'command -v python3' >/dev/null 2>&1 || { echo "the Sandbox environment does not meet the lizard Contract; missing: python3" >&2; exit 1; }
+# Fails on a USER the image lacks, and gives it /workspace.
+PI_SBX_RUNNER_USER="$(cat ${ROOTFS}${USER_PATH})" chroot ${ROOTFS} python3 ${RUNNER_PATH} --own /workspace
 `;
 
 /**
@@ -83,6 +88,8 @@ chroot ${ROOTFS} sh -c 'command -v python3' >/dev/null 2>&1 || { echo "the Sandb
 const LAUNCHER = `import ctypes, json, os, subprocess, sys
 root = sys.argv[1]
 env = dict(entry.split("=", 1) for entry in json.load(open(root + "${ENV_PATH}")) or [])
+if os.path.exists(root + "${USER_PATH}"):
+    env["PI_SBX_RUNNER_USER"] = open(root + "${USER_PATH}").read().strip()
 path = env.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
 exe = next(d + "/python3" for d in path.split(":") if d.startswith("/") and os.access(root + d + "/python3", os.X_OK))
 libc = ctypes.CDLL(None, use_errno=True)
