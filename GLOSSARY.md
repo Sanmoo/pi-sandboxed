@@ -5,8 +5,16 @@ A Pi extension that runs the tools of a session, and of its subagents, inside an
 ## Language
 
 **Sandbox**:
-The isolated environment where the tools of a sandbox-mode session (and of its child sessions) run. It belongs to the root session.
+The isolated environment where the tools of a sandbox-mode session (and of its child sessions) run. It belongs to the session that opened it: a root session, which shares it with its child sessions, or a Sandboxed subagent, which shares it with no one.
 _Avoid_: container, VM, box
+
+**Orchestrator session**:
+A session outside sandbox mode, whose own tools run on the host, that launches Sandboxed subagents.
+_Avoid_: parent, host session
+
+**Sandboxed subagent**:
+A subagent that an Orchestrator session launched to work in a Sandbox of its own. A subagent of a sandbox-mode root is not one: it shares the root's Sandbox.
+_Avoid_: remote agent, worker
 
 **Sandbox adapter**:
 The mechanism that creates and operates Sandboxes (`docker`, `docker-dind`, `daytona`, `lambda-microvm`, `lizard`); every one implements the same interface (`src/adapter.ts`).

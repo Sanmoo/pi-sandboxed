@@ -10,3 +10,7 @@ So the premise about approvals failed, and we decided: the root session publishe
 - Children cannot spawn children: pi-subagents removes `subagent` from every child's tools. One parent hop always reaches the root.
 - pi-subagents passes the agent type's tool list as an allowlist to the child session. Built-in names (`bash`, `read`, `write`, `edit`, `ls`, `find`, `grep`) keep the extension's overrides, but extension-only tools such as the upload/download tools of #16 are absent from children of the default agent types (`general-purpose`, `Explore`, `Plan`), and `pi.setActiveTools()` in the child cannot add them back. A child can only request a transfer if its agent definition lists those tools; #16 decides whether that is documented or shipped as agent definitions. #16 documents it (README) rather than shipping agent definitions, and keeps the root's `ui` in a sibling registry (`Symbol.for("pi-sandboxed:root-ui")`, same keying) so the transfer code stays out of the Sandbox connection.
 - Module-level state was shared between parent and child in this run (the extension factory saw one module instance), but pi-permission-system documents separate module instances per loader. We do not rely on module state; only `globalThis` with `Symbol.for`.
+
+## Sandboxed subagents
+
+For a Sandboxed subagent, ADR-0016 replaces what this says of children never creating nor stopping a Sandbox: its Orchestrator session opens and stops one for it alone. Subagents of a sandbox-mode root still share the root's, as above.

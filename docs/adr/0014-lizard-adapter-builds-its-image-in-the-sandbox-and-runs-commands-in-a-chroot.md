@@ -61,3 +61,7 @@ The mounts on the root filesystem are made before, as before, and the snapshot d
 ## Amendment: commands run as the Dockerfile's USER (#132)
 
 `docker export` drops the image's `USER` too, so everything ran as root and tests expecting "permission denied" failed. The build now records `USER` beside `ENV` and has the runner check it in the root filesystem (a name the image lacks fails the build) and give it `/workspace`. The launcher hands it to the runner, which stays root: each command switches to the user's uid, gid, groups and `HOME`, and what `/send` creates is chowned to it, while a directory that was there keeps its owner. To know which is which, the runner keeps the archive on disk and lists it before extracting. `/receive` still reads as root. A snapshot built before has neither the record nor this runner, so it runs as root until `--rebuild`. The `lambda-microvm` adapter sets no user and behaves as before.
+
+## Sandboxed subagents (#136)
+
+Sandboxes of this adapter may also belong to a Sandboxed subagent, one per agent, opened and stopped by its Orchestrator session (ADR-0016).

@@ -2,7 +2,7 @@
 
 A [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) extension that runs a session's tools, subagents included, inside a Sandbox. See `GLOSSARY.md` for the vocabulary and `docs/adr/` for the decisions.
 
-Status: early, not yet released. The extension is inert unless `PI_SBX=1` (set by `pi-sbx`); with it, the session's file and shell tools run in a Sandbox of the `docker`, `docker-dind`, `daytona`, `lambda-microvm` or `lizard` adapter.
+Status: early, not yet released. The extension is inert unless `PI_SBX=1` (set by `pi-sbx`) or you turn [sandboxed subagents](#sandboxed-subagents) on; with `PI_SBX=1`, the session's file and shell tools run in a Sandbox of the `docker`, `docker-dind`, `daytona`, `lambda-microvm` or `lizard` adapter.
 
 ## Install
 
@@ -77,7 +77,7 @@ A checkout whose `origin` is on GitHub needs a token: without one the session do
 pi-sbx list [--all]
 ```
 
-Lists the Sandboxes that still exist, running or stopped, of the repository you run it in: adapter, id, state, class (see [Removing Sandboxes](#removing-sandboxes)), sessions, last use, the Cost estimate and `uncommitted changes at the last turn`. A repository's linked worktrees count as the repository: a Sandbox opened in one shows `worktree <path>`. Sandboxes of unknown owner belong to no known repository and are only counted; `--all` lists every repository's Sandboxes and theirs, grouped by repository.
+Lists the Sandboxes that still exist, running or stopped, of the repository you run it in: adapter, id, state, class (see [Removing Sandboxes](#removing-sandboxes)), the task and branch of a [Sandboxed subagent](#sandboxed-subagents)'s, sessions, last use, the Cost estimate and `uncommitted changes at the last turn`. A repository's linked worktrees count as the repository: a Sandbox opened in one shows `worktree <path>`. Sandboxes of unknown owner belong to no known repository and are only counted; `--all` lists every repository's Sandboxes and theirs, grouped by repository.
 
 ### Removing Sandboxes
 
@@ -90,6 +90,7 @@ A quit session leaves its Sandbox stopped, for a resume to reattach. `pi-sbx pru
 - **in use**: running, or held by a `pi` still open (after an Idle stop too). Never removed, by any form.
 - **Orphaned**: no session would reattach it any more: every session that used it is gone (or never had a session file), or replaced it (`--recreate`, a replacement after it ended). `pi-sbx prune` removes these.
 - **Resumable**: stopped, and a session would still reattach it on `-c`/`--resume`, however old. Only `--all` or its id removes it.
+- A [Sandboxed subagent](#sandboxed-subagents)'s Sandbox is in use while its `pi` holds it; after that it is Resumable (even left running by a crash), or Orphaned when its opening never finished or it could not be destroyed.
 - **unknown owner**: not in the registry (created before it, or on another machine). Only `--all` or its id removes it.
 
 `--adapter <name>` (repeatable, an exact adapter name: `docker` leaves `docker-dind` alone) limits every form to the adapters named: only they are listed, and only their Sandboxes and Unused images are removed; the others are not even contacted. A name that is no adapter, a named adapter that is not set up (no key, no config) or one that cannot list is an error, and nothing is removed. Filters of different kinds, when more come, combine with AND; values of the same filter with OR.
@@ -97,6 +98,36 @@ A quit session leaves its Sandbox stopped, for a resume to reattach. `pi-sbx pru
 `pi-sbx prune <id>...` removes exactly those Sandboxes; an id in use, or one no adapter lists, is an error and nothing is removed. Every form first lists what it would remove, grouped by repository: adapter, id, class, sessions, last use, the Cost estimate on charging adapters (left out when its lookup fails) and `uncommitted changes at the last turn` when the last turn left some. Then it asks, and removes nothing unless you answer yes; `--yes` skips the question. Without a terminal and without `--yes` it prints the list, removes nothing and exits non-zero. With nothing to remove it says so and exits 0. Right before each removal it reads the Sandbox's state and registry entry again, and skips with a warning one taken into use meanwhile. A failed removal makes the exit non-zero. Registry entries of removed Sandboxes, and of Sandboxes their adapter no longer lists, are deleted.
 
 `pi-sbx prune` and `pi-sbx prune --all` also delete **Unused images** of the `lambda-microvm` adapter, whose storage AWS bills: an image no existing MicroVM (running or suspended, on any machine) was created from, or an older version of one, replaced by a later build, failed or not, that no MicroVM came from. A version still building, and the latest working version of an image some MicroVM uses, are kept. An image whose only MicroVMs this run removes counts as unused, and goes in the same run once they are gone. They are listed in an `Unused images` block after the Sandboxes (name, version, when it was built) and confirmed with them in one question; `prune <id>...` deletes none, and neither does any form with `--no-images` (to keep an image that is slow to build). Right before each deletion the adapter checks again that no MicroVM uses it and no build is under way, and skips it otherwise. A session that needs a deleted image builds it again (about 100 s), even one open on another machine; one between building its image and starting its MicroVM while `prune` runs can fail with "image not found", and a retry fixes it. Deleting needs `lambda:ListMicrovmImageVersions` and `lambda:DeleteMicrovmImageVersion`, which a setup older than this lacks: images it cannot list, or a version it cannot delete, are skipped with a line naming the permission and make the exit non-zero, the rest still goes, and `pi-sbx lambda-microvm-setup` prints the policy to add. They also delete the `daytona` adapter's Unused images, whose storage Daytona bills: a `pi-sbx-*` image no existing Sandbox of the Daytona organization (running or stopped, pi-sbx's or not) was created from. An image still building, or updated less than 15 minutes ago (a session may be between building it and creating its Sandbox), is kept. They go in the same `Unused images` block (name, when it was built, size), under the same rules: confirmed with the Sandboxes, an image freed by a Sandbox this run removes goes in the same run, none with `prune <id>...`, and each is checked again right before its deletion. An image Daytona refuses to delete because a Sandbox uses it is skipped without failing. A session that needs a deleted image builds it again, even one open on another machine; one that reuses an older image while `prune` deletes it can fail to create its Sandbox, and a retry builds it again. They also delete the `lizard` adapter's Unused images, its snapshots (named `pi-sbx-*`), whose storage Lizard bills per GB-month: one no Sandbox of the adapter known on this machine (in the registry, running or paused) was restored from. A snapshot still being taken is kept. They go in the same `Unused images` block (name, when it was taken; Lizard tells no size), under the same rules, and each is checked again right before its deletion. A Sandbox of the same Lizard project known only on another machine does not keep its snapshot (Lizard keeps a Sandbox restored from a deleted snapshot running); a session that needs the snapshot again builds it again. Without the `lizard` block or a Lizard API key, `pi-sbx prune` skips the adapter. The `docker` adapters' images are left alone (`docker image prune` cleans Docker's).
+
+## Sandboxed subagents
+
+An ordinary Pi session, with its tools on your machine, can send subagents to work in Sandboxes of their own, so that their tests and builds do not share your machine (ADR-0016). It is off unless you set, in your `~/.config/pi-sbx/config.json`:
+
+```json
+{ "subagentSandboxes": true }
+```
+
+It needs [`@gotgenes/pi-subagents`](https://www.npmjs.com/package/@gotgenes/pi-subagents) 29, and pi-sandboxed installed in your user settings (`pi install`), not per project or with `pi -e`, since a subagent would not load it. A `subagentSandboxes` in a project's `.pi-sbx/config.json` is ignored with a warning. Sandbox mode (`pi-sbx`) and subagents do not get the tool.
+
+The session then has `sandbox_subagent`, which launches a background agent:
+
+| Field | Meaning |
+| --- | --- |
+| `prompt`, `description` | As in `subagent` |
+| `repo` | The git checkout on your machine whose code the agent works on (`~` is expanded; relative to the session's directory) |
+| `branch` | The branch the agent works on, under that name. An existing branch starts at its tip; a new one needs `from` |
+| `from` | The commit where a new branch starts |
+| `refs` | Other local branches the agent gets too |
+| `profile` | A [Sandbox profile](#sandbox-profiles) of `repo`; without it, what `pi-sbx` would open there |
+| `subagent_type`, `model`, `thinking` | As in `subagent` (`general-purpose` by default) |
+
+The request is checked before anything is created (the checkout, branches, profile, [GitHub token](#github-credential) and consent, asked in your session), and the branches are fixed to commits right then. Only committed code enters the Sandbox: uncommitted changes and `carry` do not, while `postCopy` runs. The profile, the config and the Sandbox environment are read from the checkout on disk. The agent counts against pi-subagents' `maxConcurrent`, and `get_subagent_result`, `steer_subagent`, questions and notices work as for other subagents. Its messages (warnings, errors, the image build) reach your session with its description in front.
+
+After each of its turns, its new commits are fetched into `repo` as `refs/sbx/<agent id>/<branch>`. None of your branches, your index or your checkout is touched, and no hook of the repository runs: you merge what you want. Nothing of `repo` runs on your machine: the agent's directory there holds only the repository's instructions file (`AGENTS.md`, `CLAUDE.md`).
+
+When the agent ends, however it ends, its Sandbox is stopped and kept: `pi-sbx list` shows it as Resumable with the agent's description and branch, and `pi-sbx prune <id>` removes it. Only an opening that did not finish (a failed build or copy, or a stop meanwhile) destroys what it created. Closing Pi, `/reload` or `/new` stops every agent's Sandbox before Pi goes on; an image build under way is not waited for. A Sandbox that ends on its own is not replaced: the agent's tools fail.
+
+The agent's tools are the Sandbox's, or nothing: without its Sandbox every operation is refused. If another extension replaces one of the built-in tools (`bash`, `read`, …) in the agent's session, or that session does not load pi-sandboxed, the agent is stopped with that cause. As in [sandbox mode](#file-transfer), a custom agent type that lists `host_bash`, `request_upload` or `offer_download` may ask for them, and you approve each call.
 
 ## File transfer
 
