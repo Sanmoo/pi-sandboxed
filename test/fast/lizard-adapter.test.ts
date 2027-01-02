@@ -18,7 +18,9 @@ import {
 	START_RUNNER,
 } from "../../src/adapters/lizard.ts";
 import { LizardApiError } from "../../src/adapters/lizard-api.ts";
+import { copyCheckout } from "../../src/checkout.ts";
 import type { LizardConfig } from "../../src/config.ts";
+import { checkContract } from "../../src/contract.ts";
 import { updateEntry } from "../../src/registry.ts";
 import type { SandboxConnection } from "../../src/sandbox.ts";
 import { remote } from "../../src/tools/remote.ts";
@@ -160,6 +162,32 @@ test("with a USER, writing a file leaves no temporary behind, not even where the
 	await assert.rejects(files.writeFile("/etc/note.txt", "no"), /Cannot write \/etc\/note\.txt.*Permission denied/);
 	assert.deepEqual(readdirSync(double.hostPath(id, "/etc")), []);
 	assert.deepEqual(readdirSync(double.hostPath(id, "/tmp")), []);
+});
+
+test("with a USER, the Contract check, the checkout copy and postCopy work, and /workspace is the user's to git", { skip: process.getuid?.() !== 0 && "needs root" }, async () => {
+	const { adapter, double, id, run } = await sandbox(lizardMemoryDouble({ user: "12345" }));
+	chmodSync(double.hostPath(id, "/"), 0o755);
+	chownSync(double.hostPath(id, "/workspace"), 12345, 0);
+	mkdirSync(double.hostPath(id, "/tmp"));
+	chmodSync(double.hostPath(id, "/tmp"), 0o1777);
+	const repo = tempDir("lizard-repo");
+	const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]);
+	git("init", "-q", "-b", "main");
+	git("config", "user.name", "Host User");
+	git("config", "user.email", "host@example.com");
+	mkdirSync(join(repo, "src"));
+	writeFileSync(join(repo, "src", "a.txt"), "a\n");
+	git("add", ".");
+	git("commit", "-q", "-m", "first");
+	writeFileSync(join(repo, "untracked.txt"), "u\n");
+
+	await checkContract(adapter, id);
+	await copyCheckout(adapter, id, { cwd: repo, postCopy: ["id -u > ../tmp/posted"] }, () => {});
+	assert.deepEqual(await run("cat ../tmp/posted; git status --porcelain; stat -c %u . src src/a.txt .git untracked.txt"), {
+		exitCode: 0,
+		out: "12345\n?? untracked.txt\n12345\n12345\n12345\n12345\n12345\n",
+	});
+	assert.equal((await run("git add . && git commit -qm second")).exitCode, 0);
 });
 
 test("exec runs bash through the runner with only the given env, streams output and returns the exit code", async () => {

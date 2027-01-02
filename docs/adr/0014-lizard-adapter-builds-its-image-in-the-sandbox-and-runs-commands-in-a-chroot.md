@@ -57,3 +57,7 @@ The mounts on the root filesystem are made before, as before, and the snapshot d
 - **Commands in a Docker container instead of a `chroot`**: `dockerd` is there, but a container dies at every pause and keeps its state in Docker's storage. The `chroot` was tested end to end and needs nothing running besides the runner.
 - **Native exec for everything**: it has the 600 s ceiling, no stdin, and output delivered line by line only while the call lasts.
 - **`onTimeout: 'pause'` as the safety net for a lost host**: refused on the trial (`TRIAL_ON_TIMEOUT_PAUSE`), and a paused Sandbox never expires, so a lost host would leave its disk billed forever. The moving deadline with `delete` covers spec #104's story 27.
+
+## Amendment: commands run as the Dockerfile's USER (#132)
+
+`docker export` drops the image's `USER` too, so everything ran as root and tests expecting "permission denied" failed. The build now records `USER` beside `ENV` and has the runner check it in the root filesystem (a name the image lacks fails the build) and give it `/workspace`. The launcher hands it to the runner, which stays root: each command switches to the user's uid, gid, groups and `HOME`, and what `/send` creates is chowned to it, while a directory that was there keeps its owner. To know which is which, the runner keeps the archive on disk and lists it before extracting. `/receive` still reads as root. A snapshot built before has neither the record nor this runner, so it runs as root until `--rebuild`. The `lambda-microvm` adapter sets no user and behaves as before.

@@ -6,14 +6,20 @@
 // therefore pauses the running Sandbox before each build and create, and resumes a Sandbox it paused when a test uses it
 // again; a Sandbox a test stopped itself stays stopped. Starts beyond the trial's rate are retried after a wait.
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SandboxAdapter } from "../../src/adapter.ts";
 import { createLizardAdapter } from "../../src/adapters/lizard.ts";
 import { createLizardClient, LizardApiError } from "../../src/adapters/lizard-api.ts";
+import { copyCheckout } from "../../src/checkout.ts";
+import { checkContract } from "../../src/contract.ts";
 import { BUILTIN_PYTHON_ENVIRONMENT, environmentKey } from "../../src/environment.ts";
+import type { SandboxConnection } from "../../src/sandbox.ts";
+import { remote } from "../../src/tools/remote.ts";
 import { sandboxAdapterConformance } from "../helpers/adapter-conformance.ts";
 import { tempDir } from "../helpers/temp.ts";
 
@@ -160,6 +166,76 @@ if (!key || !projectId) {
 		} finally {
 			await t.cleanup();
 		}
+	});
+
+	/** Builds the image of `dockerfileText` and gives a new Sandbox of it to `use`, with a command runner in /workspace. */
+	const withSandbox = async (dockerfileText: string, use: (sandbox: { adapter: SandboxAdapter; id: string; run: (command: string) => Promise<string> }) => Promise<void>) => {
+		const t = target();
+		try {
+			const env = { dir: tempDir("user-environment") };
+			writeFileSync(join(env.dir, "Dockerfile"), dockerfileText);
+			const id = await t.adapter.create(await t.adapter.ensureImage(env, environmentKey(env, "lizard"), () => {}));
+			/** The command's output, then `exit <code>` unless it is 0. */
+			const run = async (command: string) => {
+				let out = "";
+				const { exitCode } = await t.adapter.exec(id, command, { cwd: "/workspace", onData: (d) => (out += d) });
+				return exitCode === 0 ? out : `${out}exit ${exitCode}\n`;
+			};
+			await use({ adapter: t.adapter, id, run });
+		} finally {
+			await t.cleanup();
+		}
+	};
+
+	test("lizard: with USER node, commands, the checkout, the file tools and copied host paths are node's, after create and after resume", { timeout: 20 * 60_000 }, async () => {
+		const repo = tempDir("user-repo");
+		const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]);
+		git("init", "-q", "-b", "main");
+		git("config", "user.name", "Test User");
+		git("config", "user.email", "test@example.com");
+		writeFileSync(join(repo, "a.txt"), "a\n");
+		git("add", ".");
+		git("commit", "-q", "-m", "first");
+		// A host directory copied to its own absolute path, as the prompted skills are.
+		const skill = join(tempDir("user-skill"), "skill");
+		mkdirSync(skill);
+		writeFileSync(join(skill, "SKILL.md"), "skill\n");
+
+		await withSandbox("FROM node:22-bookworm-slim\nRUN apt-get update && apt-get install -y git python3\nUSER node\n", async ({ adapter, id, run }) => {
+			await checkContract(adapter, id);
+			await copyCheckout(adapter, id, { cwd: repo, postCopy: ["id -un > /tmp/post-copy"] }, () => {});
+			assert.equal(await run('id -un; echo "$HOME"; cat /tmp/post-copy'), "node\n/home/node\nnode\n");
+			assert.match(await run("touch /etc/x"), /Permission denied\n?exit 1/);
+			assert.equal(await run("git status --porcelain 2>&1; stat -c %U . a.txt .git"), "node\nnode\nnode\n");
+			assert.equal(await run("echo reopened > /dev/stderr"), "reopened\n");
+
+			const files = remote({ run: (_ctx, operation) => operation(adapter, id) } as SandboxConnection, {} as ExtensionContext);
+			await files.writeFile("/workspace/note.txt", "written");
+			await files.writeFile("/workspace/a.txt", "edited\n");
+			assert.equal(await run("cat note.txt a.txt; stat -c %U note.txt a.txt"), "writtenedited\nnode\nnode\n");
+			await assert.rejects(files.writeFile("/etc/x", "no"), /Permission denied/);
+			assert.equal(await run("find /etc /tmp -name '.pi-sbx-write-*'"), "");
+			assert.equal(await run("git add . && git commit -qm second && git log -1 --format=%an"), "Test User\n");
+
+			await adapter.send(id, spawn("tar", ["-c", "-C", "/", "-f", "-", relative("/", skill)]).stdout, "/");
+			assert.equal(await run(`stat -c %U ${skill} ${dirname(skill)} ${skill}/SKILL.md /tmp`), "node\nnode\nnode\nroot\n");
+
+			await adapter.stop(id);
+			await adapter.resume(id);
+			assert.equal(await run("id -un"), "node\n");
+		});
+	});
+
+	test("lizard: a USER the image lacks fails the build, naming it", { timeout: 20 * 60_000 }, async () => {
+		await assert.rejects(withSandbox(`${dockerfile}\nUSER fulano\n`, async () => {}), /no user fulano/);
+	});
+
+	test("lizard: a USER uid without a passwd entry runs with group 0 and HOME /", { timeout: 20 * 60_000 }, async () => {
+		await withSandbox(`${dockerfile}\nUSER 12345\n`, async ({ run }) => assert.equal(await run('id -u; id -g; echo "$HOME"'), "12345\n0\n/\n"));
+	});
+
+	test("lizard: the built-in image, without a USER, runs as root", { timeout: 20 * 60_000 }, async () => {
+		await withSandbox(dockerfile, async ({ run }) => assert.equal(await run("id -u"), "0\n"));
 	});
 
 	test("lizard: a silent command longer than the native exec's 600 s ends normally through the runner", { timeout: 20 * 60_000 }, async () => {
